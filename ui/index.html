@@ -242,24 +242,43 @@ h1{
   <button class="clear-btn" id="clearBtn" onclick="clearChat()" style="display:none">
     🗑️ Clear
   </button>
+  <button class="clear-btn" id="lockBtn" onclick="lockJuno()" style="display:none">
+    🔒 Lock
+  </button>
 </div>
 
 <!-- hidden audio for auto-play -->
 <audio id="autoAudio" style="display:none"></audio>
 
 <script>
-// ── Auth Guard ──────────────────────────────────────────
-(async function(){
+// ── Auth ────────────────────────────────────────────────
+// The server enforces login on every request; this page just sends the token.
+function authHeaders(){
+  const tok=sessionStorage.getItem('juno_session');
+  return tok?{'Authorization':'Bearer '+tok}:{};
+}
+function goToLogin(){
+  sessionStorage.removeItem('juno_session');
+  window.location.replace('auth.html');
+}
+async function api(url,opts={}){
+  const res=await fetch(url,{...opts,headers:{...(opts.headers||{}),...authHeaders()}});
+  if(res.status===401){goToLogin();throw new Error('Session expired - please log in again');}
+  return res;
+}
+async function lockJuno(){
+  try{await api('/auth/logout',{method:'POST'});}catch(e){}
+  goToLogin();
+}
+(async function authGuard(){
   try{
     const s=await(await fetch('/status')).json();
-    if(!s.face_auth_available)return;
-    const p=new URLSearchParams(window.location.search);
-    if(p.get('authenticated')==='true')return;
-    const tok=sessionStorage.getItem('juno_session');
-    if(!tok){window.location.replace('auth.html');return;}
-    const r=await(await fetch('/auth/check_session?token='+tok)).json();
-    if(!r.valid){sessionStorage.removeItem('juno_session');window.location.replace('auth.html');}
-  }catch(e){console.warn('Auth skipped:',e.message);}
+    if(!s.auth_required)return;
+    if(!sessionStorage.getItem('juno_session')){goToLogin();return;}
+    const r=await(await fetch('/auth/session',{headers:authHeaders()})).json();
+    if(!r.valid){goToLogin();return;}
+    document.getElementById('lockBtn').style.display='inline-block';
+  }catch(e){console.warn('Auth check failed:',e.message);}
 })();
 
 // ── State ───────────────────────────────────────────────
@@ -372,7 +391,7 @@ async function processAudio(){
     fd.append('file',blob,'recording.'+ext);
 
     setStatus('Thinking...','processing');
-    const res=await fetch('/voice_chat',{method:'POST',body:fd});
+    const res=await api('/voice_chat',{method:'POST',body:fd});
     if(!res.ok)throw new Error('Server error '+res.status);
     const data=await res.json();
     if(data.error)throw new Error(data.error);
@@ -382,9 +401,12 @@ async function processAudio(){
 
     // ── Play TTS audio ──────────────────────────────────
     if(data.audio_path){
-      const url='/audio/'+data.audio_path+'?t='+Date.now();
+      const audioRes=await api('/audio/'+encodeURIComponent(data.audio_path));
+      if(!audioRes.ok)throw new Error('Could not load speech audio');
+      const url=URL.createObjectURL(await audioRes.blob());
       const player=document.getElementById('audioPlayer');
       const audio=document.getElementById('audioEl');
+      if(audio.src.startsWith('blob:'))URL.revokeObjectURL(audio.src);
       audio.src=url;
       player.classList.add('show');
       audio.load();

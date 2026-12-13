@@ -1,263 +1,132 @@
-# JUNO - AI Voice Assistant with Advanced Face Recognition
+# JUNO - Private AI Voice Assistant with Face Login
 
-A sophisticated AI assistant featuring real-time face recognition with multi-person support, voice interaction capabilities, and memory tracking.
+JUNO is a voice assistant that runs entirely on your own computer. You log in with
+your face (plus a blink to prove you're live), talk to it in the browser, and it
+answers with a natural voice. No cloud services are needed.
 
-## ⚡ Quick Start
+| Part | Technology |
+|---|---|
+| Speech-to-text | faster-whisper (`base`, CPU, English + Malayalam + more) |
+| Brain | Ollama (`llama3.2:1b` by default) |
+| Text-to-speech | Piper |
+| Face login | dlib ResNet face embeddings (`face_recognition`) + blink liveness check |
+| Server / UI | FastAPI + a single-page web UI |
+| Optional | Room-occupancy tracker (OpenVINO person detection + DeepSORT) |
 
-**Easiest Way to Run JUNO:**
+## Project structure
 
-```batch
-# Double-click this file:
-START_JUNO.bat
+```
+server.py            FastAPI server: login, speech-to-text, LLM, text-to-speech, commands
+face_auth.py         Face login (identity + blink liveness), shared face store
+register_face.py     Register / list / delete people who may log in
+voice_manager.py     Download and switch Piper voices
+ui/auth.html         Face login page
+ui/index.html        Voice assistant page
+START_JUNO.bat       One-click start on Windows (start_juno.sh on Linux/macOS)
+piper/               Piper TTS engine + voices
+face_tracking.py     Optional room-occupancy tracker (uses deepsort_utils/)
+download_person_model.py, notebook_utils.py   Download the tracker's OpenVINO model
+hardware/            Arduino sketch (servo)
 ```
 
-This will:
-1. Start the JUNO server automatically
-2. Open face authentication in your browser
-3. After face verification → Access voice assistant!
+## Setup (Windows)
 
-**Manual Start:**
+1. **Python environment**
+   ```powershell
+   python -m venv venv
+   venv\Scripts\activate
+   pip install -r requirements.txt
+   pip install face-recognition --no-deps
+   ```
+   `requirements.txt` installs a prebuilt dlib (`dlib-bin`); `--no-deps` stops pip
+   from trying to compile dlib from source. On Linux/macOS install `cmake` first
+   and run `pip install face-recognition` normally.
+
+2. **Ollama** - install from https://ollama.com, then:
+   ```powershell
+   ollama pull llama3.2:1b
+   ```
+
+3. **Piper TTS** - download `piper_windows_amd64.zip` from
+   https://github.com/rhasspy/piper/releases and extract it so that
+   `piper/piper.exe` and its `.dll` files sit in the `piper/` folder. Then pick a voice:
+   ```powershell
+   python voice_manager.py
+   ```
+
+4. **Register your face** (good light, look at the camera):
+   ```powershell
+   python register_face.py
+   ```
+   Run it again to add family members. `python register_face.py --list` /
+   `--delete NAME` manage the list. Faces are stored in `registered_faces.json`
+   (personal data - it is git-ignored).
+
+## Run
+
+Double-click **START_JUNO.bat**, or:
+
 ```powershell
-python server.py
-# Then open: http://localhost:8000/ui/auth.html
+venv\Scripts\python server.py
 ```
 
----
+Open http://localhost:8000 - look at the camera and **blink once** to log in, then
+click the microphone and speak. The **Lock** button logs you out.
 
-## 🌟 Key Features
+You can test face login from the terminal with `python face_auth.py`.
 
-### Advanced Face Recognition
-- **Multi-Person Support**: Register and recognize multiple people with individual names
-- **Multiple Recognition Models**:
-  - InsightFace ArcFace-R50 (512-D embeddings) - State-of-the-art accuracy
-  - ArcFace with PyTorch (512-D embeddings) - Excellent accuracy
-  - Dlib CNN + Large ResNet (128-D encodings) - High accuracy
-  - Enhanced OpenCV Multi-Feature (fallback)
-- **Real-Time Recognition**: Optimized for smooth camera performance
-- **Quality Assessment**: Automatic face quality checking for reliable registration
-- **Memory System**: Tracks recognition history and session data
+## Voice commands
 
-### Voice Capabilities
-- **Text-to-Speech (TTS)**: Natural voice synthesis using Piper
-- **Speech-to-Text (STT)**: Voice command recognition
-- **Live Voice Interaction**: Real-time voice communication
-- **Multiple Voice Models**: Support for various voice profiles
+Handled instantly (no LLM); anything else goes to the AI:
 
-### Performance Optimizations
-- Frame skipping for smooth camera display
-- Reduced processing resolution with upscaling
-- Result caching to minimize repeated computations
-- Minimal camera buffer latency
+| Say | Action |
+|---|---|
+| "What time is it?" / "What's the date?" | Tells the time / date |
+| "Open notepad and calculator" | Opens apps (notepad, calculator, file explorer, browser/chrome, terminal/cmd) |
+| "What song is this?" | Suggests how to identify the song |
+| "Clear memory" / "Forget everything" | Clears the conversation history |
 
-## 📋 Requirements
+Commands only trigger on whole phrases, so "How are you today?" or "Explain
+calculus" go to the AI instead of reading the date or opening Calculator.
 
-- Python 3.8+
-- Webcam
-- Windows/Linux/macOS
+## Security
 
-## 🚀 Installation
+- Every API endpoint (chat, speech, audio, memory) requires a valid login token;
+  the browser cannot skip the login page.
+- Login needs a registered face **and** a blink, so a printed photo or a still
+  picture on a phone is rejected. (A video of you blinking could still fool it.)
+- Sessions expire after 30 minutes of inactivity (12 hours at most).
+- The server listens on `127.0.0.1` only, rejects other host names and sends no
+  CORS headers, so other websites cannot read JUNO's responses.
+- Generated speech is served only from `audio_out/` under random names and
+  deleted after 10 minutes.
+- To run without face login (e.g. no webcam), start with `JUNO_REQUIRE_AUTH=0`:
+  ```powershell
+  $env:JUNO_REQUIRE_AUTH = "0"; venv\Scripts\python server.py
+  ```
 
-### 1. Clone the Repository
-```bash
-git clone https://github.com/advaiithh/JUNO.git
-cd JUNO
+## Optional: room-occupancy tracker
+
+```powershell
+pip install openvino scipy tqdm
+python download_person_model.py
+python face_tracking.py
 ```
 
-### 2. Create Virtual Environment
-```bash
-python -m venv venv
+Detects people, recognises registered faces and logs entries / exits to `logs/`.
 
-# On Windows
-venv\Scripts\activate
+## Troubleshooting
 
-# On Linux/macOS
-source venv/bin/activate
-```
+| Problem | Fix |
+|---|---|
+| "Cannot connect to Ollama" | Start Ollama (`ollama serve`) and pull the model |
+| Mic permission denied | Click the lock icon in the address bar, allow the microphone, refresh |
+| Login keeps asking to blink | Face the camera in even light and blink once, normally, during the 3-second capture |
+| "Face not recognised" | Re-register in the same lighting you use JUNO in |
+| No voice output | Check `piper/piper.exe`, its `.dll` files and a voice in `piper/voices/` |
+| Camera not opening | Close other apps using the camera (Teams, Zoom, Camera app) |
 
-### 3. Install Dependencies
-```bash
-pip install -r requirements_face_recognition.txt
-```
+## Authors
 
-### 4. Download Models (Optional but Recommended)
-
-For best face recognition accuracy, download InsightFace models:
-```bash
-python setup_face_recognition.py
-```
-
-For voice capabilities:
-```bash
-python setup_voice.py
-```
-
-## 🎯 Usage
-
-### Face Recognition System
-
-Run the advanced face recognition application:
-```bash
-python recognition_advanced.py
-```
-
-#### Main Menu Options:
-1. **Register Person Face** - Register a new person with their name
-2. **Recognize/Verify Face** - Start real-time face recognition
-3. **View Registered People** - List all registered individuals
-4. **View Memory Summary** - See recognition statistics
-5. **View Recognition History** - Review recent recognition events
-6. **Delete Registered Person** - Remove a person from the database
-7. **Clear Memory** - Reset all memory/statistics
-8. **Exit**
-
-### Voice Interaction
-
-#### Text-to-Speech Testing
-```bash
-python test_tts_direct.py
-```
-
-#### Full Voice Interaction
-```bash
-python live_voice_client.py
-```
-
-#### Start Voice Server
-```bash
-python server.py
-```
-
-## 🎨 Features in Detail
-
-### Multi-Person Recognition
-
-The system supports registering multiple people:
-- Each person is identified by name
-- 12 high-quality samples captured per person
-- Strict multi-layer validation to prevent false positives
-- Real-time display of person's name during recognition
-
-### Face Quality Assessment
-
-Automatic quality checking ensures reliable recognition:
-- Size validation
-- Aspect ratio checking
-- Brightness assessment
-- Blur detection
-- Quality scoring: Excellent, Good, Fair, Poor
-
-### Recognition Memory System
-
-Tracks and logs:
-- Recognition sessions with unique IDs
-- Success/failure statistics
-- Detection timestamps
-- Confidence scores
-- Face quality metrics
-
-### Performance Features
-
-- **Frame Skipping**: Processes every 3rd frame for smooth 30 FPS display
-- **Resolution Scaling**: Detection on 50% scaled frames, upscaled for display
-- **Caching**: Recognition results cached between processing cycles
-- **Buffer Optimization**: Minimal latency camera buffer
-
-## 📁 Project Structure
-
-```open_juno_ui.bat
-JUNO/
-├── recognition_advanced.py      # Main face recognition system
-├── arcface_model.py            # ArcFace PyTorch implementation
-├── insightface_onnx.py         # InsightFace ONNX wrapper
-├── face_alignment_utils.py     # Face preprocessing utilities
-├── face_tracking.py            # Face tracking logic
-├── tts.py                      # Text-to-speech engine
-├── stt.py                      # Speech-to-text engine
-├── server.py                   # Voice server
-├── client.py                   # Voice client
-├── voice_manager.py            # Voice management
-├── memory/                     # Recognition memory storage
-├── face_samples/               # Registered face samples
-├── piper/                      # Piper TTS models
-└── docs/                       # Documentation
-    ├── ARCFACE_COMPLETE.md
-    ├── FACE_RECOGNITION_GUIDE.md
-    ├── QUICK_START_GUIDE.md
-    └── PERFORMANCE_GUIDE.py
-```
-
-## 🔧 Configuration
-
-### Camera Settings
-Edit `camera_config.py` to adjust:
-- Resolution (default: 1280x720)
-- FPS (default: 30)
-- Buffer size
-
-### Recognition Thresholds
-Modify in `recognition_advanced.py`:
-- `threshold`: Distance threshold for matches
-- `min_matches`: Minimum required matching samples
-- `max_allowed_distance`: Maximum distance for best match
-
-## 🐛 Troubleshooting
-
-### Camera Issues
-```bash
-python fix_camera.py
-python test_camera_fixed.py
-```
-
-### Voice Issues
-```bash
-python fix_voice.py
-```
-
-### Check System Status
-```bash
-python check_status.py
-```
-
-## 📚 Documentation
-
-Detailed guides available in the repository:
-- [Face Recognition Guide](FACE_RECOGNITION_GUIDE.md)
-- [Quick Start Guide](QUICK_START_GUIDE.md)
-- [ArcFace Setup](ARCFACE_COMPLETE.md)
-- [InsightFace Setup](INSIGHTFACE_COMPLETE.md)
-- [Performance Guide](PERFORMANCE_GUIDE.py)
-
-## 🤝 Contributing
-
-Contributions are welcome! Feel free to:
-- Report bugs
-- Suggest new features
-- Submit pull requests
-
-## 📝 License
-
-This project is open source and available under the MIT License.
-
-## 👨‍💻 Authors
-
-**JUNO Development Team**
 - [@jinto-joseph](https://github.com/jinto-joseph)
 - [@advaiithh](https://github.com/advaiithh)
-
-## 🙏 Acknowledgments
-
-- InsightFace for state-of-the-art face recognition models
-- Dlib for CNN-based face detection
-- Piper TTS for natural voice synthesis
-- OpenCV for computer vision capabilities
-
-## 📞 Support
-
-For issues and questions:
-- Open an issue on GitHub
-- Check existing documentation
-- Review troubleshooting guides
-
----
-
-**Note**: Large model files (ONNX models, PyTorch checkpoints) are not included in the repository. Download them using the setup scripts or manually place them in the appropriate directories.

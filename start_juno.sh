@@ -1,21 +1,18 @@
 #!/bin/bash
+# Start JUNO on Linux/macOS
+cd "$(dirname "$0")"
+
+PY=python3
+[ -x venv/bin/python ] && PY=venv/bin/python
 
 echo "========================================="
-echo "   JUNO AI Voice Assistant Setup"
+echo "   JUNO AI Voice Assistant"
 echo "========================================="
-echo ""
 
-# Check if already registered
-if [ -f "registered_faces_advanced.pkl" ]; then
-    echo "✓ Face already registered"
-    echo ""
-    echo "Starting JUNO server..."
-    python server.py
-else
-    echo "⚠️  No registered face found!"
-    echo ""
-    echo "Please register your face first:"
-    echo "  python recognition_advanced.py"
-    echo ""
-    echo "After registration, run this script again."
+if [ ! -f registered_faces.json ] && [ "${JUNO_REQUIRE_AUTH:-1}" != "0" ]; then
+    echo "No face registered yet - starting registration first."
+    "$PY" register_face.py || exit 1
 fi
+
+echo "Starting JUNO server - open http://localhost:8000 and blink to log in."
+exec "$PY" server.py

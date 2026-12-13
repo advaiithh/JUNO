@@ -1,7 +1,6 @@
 import cv2
 import numpy as np
 import os
-import pickle
 import time
 import json
 from datetime import datetime
@@ -13,28 +12,12 @@ from deepsort_utils.tracker import Tracker
 from deepsort_utils.nn_matching import NearestNeighborDistanceMetric
 from deepsort_utils.detection import Detection, xywh_to_tlwh
 
-# Try to import face recognition libraries
-try:
-    import face_recognition
-    USE_FACE_RECOGNITION = True
-except ImportError:
-    USE_FACE_RECOGNITION = False
-
-# Try to import InsightFace
-try:
-    from insightface_onnx import InsightFaceRecognition
-    INSIGHTFACE_MODEL = InsightFaceRecognition()
-    if INSIGHTFACE_MODEL.load_models():
-        USE_INSIGHTFACE = True
-    else:
-        USE_INSIGHTFACE = False
-        INSIGHTFACE_MODEL = None
-except:
-    USE_INSIGHTFACE = False
-    INSIGHTFACE_MODEL = None
+# Face recognition uses the same dlib model and registered_faces.json as JUNO's login
+import face_recognition
+import face_auth
+USE_FACE_RECOGNITION = True
 
 # File paths
-REGISTERED_FACES_FILE = "registered_faces_advanced.pkl"
 OCCUPANCY_LOG_FILE = "logs/occupancy_log.json"
 PERSON_MODEL_XML = "models/person_detection/person-detection-retail-0013.xml"
 
@@ -252,24 +235,15 @@ class RoomOccupancyTracker:
 
 
 def load_registered_people():
-    """Load registered people from file"""
-    if not os.path.exists(REGISTERED_FACES_FILE):
-        print("❌ No registered faces found! Please register faces first.")
+    """Load registered people (registered_faces.json, created by register_face.py)"""
+    people = face_auth.load_people()
+    if not people:
+        print("❌ No registered faces found! Run: python register_face.py")
         return None
-    
-    with open(REGISTERED_FACES_FILE, 'rb') as f:
-        registered_data = pickle.load(f)
-    
-    if "people" in registered_data:
-        all_people = registered_data["people"]
-        print(f"\n✓ Loaded {len(all_people)} registered people:")
-        for name in all_people.keys():
-            print(f"  - {name}")
-        return all_people
-    else:
-        # Old format
-        print("⚠ Old format detected. Please re-register faces.")
-        return None
+    print(f"\n✓ Loaded {len(people)} registered people:")
+    for name in people:
+        print(f"  - {name}")
+    return {name: {"encodings": encs} for name, encs in people.items()}
 
 
 def detect_people_bodies(frame):
@@ -320,51 +294,16 @@ def detect_people_bodies(frame):
 
 
 def detect_faces_simple(frame):
-    """Simple face detection"""
-    if USE_FACE_RECOGNITION:
-        rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        face_locations = face_recognition.face_locations(rgb_frame, model='hog')
-        return face_locations
-    elif USE_INSIGHTFACE:
-        # Use InsightFace detector
-        try:
-            faces, _ = INSIGHTFACE_MODEL.detector.detect(frame)
-            if faces is not None and len(faces) > 0:
-                face_locations = []
-                for face in faces:
-                    x1, y1, x2, y2, score = face
-                    face_locations.append((int(y1), int(x2), int(y2), int(x1)))
-                return face_locations
-        except:
-            pass
-    
-    # Fallback to Haar Cascade
-    face_cascade = cv2.CascadeClassifier(
-        cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
-    )
-    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-    faces = face_cascade.detectMultiScale(gray, 1.3, 5)
-    face_locations = []
-    for (x, y, w, h) in faces:
-        face_locations.append((y, x+w, y+h, x))
-    return face_locations
+    """Face detection (dlib HOG). Returns [(top, right, bottom, left), ...]"""
+    rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+    return face_recognition.face_locations(rgb_frame, model='hog')
 
 
 def extract_face_encoding_simple(frame, face_location):
-    """Extract face encoding"""
-    top, right, bottom, left = face_location
-    
-    if USE_FACE_RECOGNITION:
-        rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        encodings = face_recognition.face_encodings(rgb_frame, [face_location])
-        if len(encodings) > 0:
-            return encodings[0]
-    elif USE_INSIGHTFACE:
-        bbox = [left, top, right-left, bottom-top]
-        embedding = INSIGHTFACE_MODEL.get_face_embedding(frame, bbox)
-        return embedding
-    
-    return None
+    """128-D dlib face encoding (same model as JUNO's face login)"""
+    rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+    encodings = face_recognition.face_encodings(rgb_frame, [tuple(face_location)])
+    return encodings[0] if encodings else None
 
 
 def recognize_person(encoding, all_people, threshold=0.40):

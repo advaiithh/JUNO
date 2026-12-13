@@ -57,11 +57,22 @@ def download_voice(voice_info):
     """Download a voice model"""
     url = voice_info["url"]
     output_path = os.path.join(VOICE_DIR, voice_info["file"])
-    
+    os.makedirs(VOICE_DIR, exist_ok=True)
+
+    # Piper needs the matching <voice>.onnx.json config next to the model
+    config_path = output_path + ".json"
+    if not os.path.exists(config_path):
+        try:
+            urllib.request.urlretrieve(url + ".json", config_path)
+            print(f"  ✓ Downloaded config: {voice_info['file']}.json")
+        except Exception as e:
+            print(f"  ✗ Failed to download voice config: {e}")
+            return False
+
     if os.path.exists(output_path):
         print(f"  ✓ Already downloaded: {voice_info['file']}")
         return True
-    
+
     try:
         print(f"  ⏳ Downloading {voice_info['name']}...")
         print(f"     URL: {url}")

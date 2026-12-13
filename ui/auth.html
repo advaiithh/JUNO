@@ -207,20 +207,20 @@
 <body>
     <div class="container">
         <h1>🎭 JUNO Face Authentication</h1>
-        <p class="subtitle">Automatic face verification in progress...</p>
+        <p class="subtitle">Look at the camera and blink to log in</p>
 
         <div class="instructions">
             <h3>📋 Instructions</h3>
             <ul>
-                <li>Position your face in the center</li>
-                <li>Ensure good lighting</li>
+                <li>Position your face in the center, in good light</li>
                 <li>Look directly at the camera</li>
-                <li>Verification happens automatically</li>
+                <li><strong>Blink once</strong> when asked (proves you're not a photo)</li>
+                <li>Only one person should be in view</li>
             </ul>
         </div>
 
         <div id="videoContainer">
-            <video id="video" autoplay></video>
+            <video id="video" autoplay muted playsinline></video>
             <div class="face-outline"></div>
         </div>
         <canvas id="canvas"></canvas>
@@ -236,157 +236,121 @@
         const ctx = canvas.getContext('2d');
         const proceedBtn = document.getElementById('proceedBtn');
         const status = document.getElementById('status');
-        
+
+        const FRAMES = 24;          // ~3 seconds of video per attempt
+        const INTERVAL_MS = 120;
         let stream = null;
-        let sessionToken = null;
-        let verificationInterval = null;
-        let isVerifying = false;
+        let running = false;
 
-        // Automatically start camera on page load
-        async function startCamera() {
-            try {
-                stream = await navigator.mediaDevices.getUserMedia({ 
-                    video: { 
-                        width: 640, 
-                        height: 480,
-                        facingMode: 'user'
-                    } 
-                });
-                video.srcObject = stream;
-                
-                showStatus('📸 Camera active - Detecting face...', 'info');
-                
-                // Wait for video to be ready, then start continuous verification
-                video.onloadedmetadata = () => {
-                    startContinuousVerification();
-                };
-            } catch (error) {
-                showStatus('❌ Error: Could not access camera. Please allow camera permissions and refresh.', 'error');
-                console.error('Camera error:', error);
-            }
-        }
+        const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-        // Continuous face verification
-        function startContinuousVerification() {
-            // Verify every 2 seconds
-            verificationInterval = setInterval(async () => {
-                if (isVerifying || sessionToken) {
-                    return; // Skip if already verifying or authenticated
-                }
-                
-                await verifyFace();
-            }, 2000);
-        }
-
-        // Verify face
-        async function verifyFace() {
-            if (!stream || isVerifying) {
-                return;
-            }
-
-            isVerifying = true;
-            showStatus('🔍 Verifying face...', 'info');
-            
-            try {
-                // Capture frame from video
-                canvas.width = video.videoWidth;
-                canvas.height = video.videoHeight;
-                ctx.drawImage(video, 0, 0);
-                
-                // Convert canvas to blob
-                const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.95));
-                
-                // Send to server
-                const formData = new FormData();
-                formData.append('file', blob, 'face.jpg');
-                
-                const response = await fetch('/auth/verify_frame', {
-                    method: 'POST',
-                    body: formData
-                });
-                
-                const result = await response.json();
-                
-                if (result.authenticated) {
-                    sessionToken = result.session_token;
-                    
-                    // Stop verification
-                    clearInterval(verificationInterval);
-                    
-                    showStatus(
-                        `✅ Authentication Successful! Welcome! (${result.confidence.toFixed(1)}%)`,
-                        'success'
-                    );
-                    
-                    // Stop camera
-                    if (stream) {
-                        stream.getTracks().forEach(track => track.stop());
-                        video.srcObject = null;
-                    }
-                    
-                    // Show proceed button
-                    proceedBtn.style.display = 'block';
-                    
-                    // Auto-redirect after 2 seconds
-                    setTimeout(() => {
-                        proceedToJuno();
-                    }, 2000);
-                } else {
-                    showStatus(
-                        `🔍 Searching for registered face... (${result.message})`,
-                        'warning'
-                    );
-                }
-            } catch (error) {
-                showStatus(`⚠️ Verification error: ${error.message}`, 'warning');
-                console.error('Verification error:', error);
-            } finally {
-                isVerifying = false;
-            }
-        }
-
-        // Proceed to main app
-        function proceedToJuno() {
-            if (sessionToken) {
-                // Store session token and redirect with auth parameter
-                sessionStorage.setItem('juno_session', sessionToken);
-                window.location.href = 'index.html?authenticated=true';
-            }
-        }
-        
-        proceedBtn.addEventListener('click', proceedToJuno);
-
-        // Helper function to show status messages
         function showStatus(message, type) {
             status.textContent = message;
             status.className = type;
         }
 
-        // Check if already authenticated
-        window.addEventListener('load', async () => {
-            const existingToken = sessionStorage.getItem('juno_session');
-            if (existingToken) {
+        async function startCamera() {
+            try {
+                stream = await navigator.mediaDevices.getUserMedia({
+                    video: { width: 640, height: 480, facingMode: 'user' }
+                });
+                video.srcObject = stream;
+                showStatus('📸 Camera active - get ready...', 'info');
+                video.onloadedmetadata = () => loginLoop();
+            } catch (error) {
+                showStatus('❌ Could not access the camera. Allow camera permission and refresh.', 'error');
+                console.error('Camera error:', error);
+            }
+        }
+
+        function stopCamera() {
+            if (stream) stream.getTracks().forEach(t => t.stop());
+            video.srcObject = null;
+        }
+
+        // Grab a short burst of frames so the server can check for a blink (liveness)
+        async function captureBurst() {
+            canvas.width = video.videoWidth;
+            canvas.height = video.videoHeight;
+            const blobs = [];
+            for (let i = 0; i < FRAMES; i++) {
+                ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+                blobs.push(await new Promise(r => canvas.toBlob(r, 'image/jpeg', 0.85)));
+                await sleep(INTERVAL_MS);
+            }
+            return blobs;
+        }
+
+        async function loginLoop() {
+            if (running) return;
+            running = true;
+            while (running) {
                 try {
-                    const response = await fetch(`/auth/check_session?token=${existingToken}`);
+                    showStatus('👁️ Look at the camera and BLINK once...', 'info');
+                    const blobs = await captureBurst();
+                    showStatus('🔍 Verifying...', 'info');
+
+                    const formData = new FormData();
+                    blobs.forEach((b, i) => formData.append('frames', b, `frame${i}.jpg`));
+                    const response = await fetch('/auth/verify', { method: 'POST', body: formData });
                     const result = await response.json();
-                    
-                    if (result.valid) {
-                        showStatus('✅ Already authenticated! Redirecting...', 'success');
-                        setTimeout(() => {
-                            window.location.href = 'index.html?authenticated=true';
-                        }, 1500);
+
+                    if (result.authenticated && result.session_token) {
+                        running = false;
+                        sessionStorage.setItem('juno_session', result.session_token);
+                        stopCamera();
+                        showStatus(`✅ ${result.message} (${result.confidence.toFixed(1)}% match)`, 'success');
+                        proceedBtn.style.display = 'block';
+                        setTimeout(proceedToJuno, 1500);
                         return;
-                    } else {
-                        // Invalid token, clear it
-                        sessionStorage.removeItem('juno_session');
                     }
+                    if (response.status === 503) {
+                        running = false;
+                        showStatus('❌ ' + result.message, 'error');
+                        return;
+                    }
+                    showStatus('🔁 ' + result.message, 'warning');
+                    await sleep(response.status === 429 ? 20000 : 1500);
                 } catch (error) {
-                    console.error('Session check error:', error);
-                    sessionStorage.removeItem('juno_session');
+                    showStatus(`⚠️ Verification error: ${error.message}`, 'warning');
+                    console.error('Verification error:', error);
+                    await sleep(2000);
                 }
             }
-            
-            // Start automatic camera and verification
+        }
+
+        function proceedToJuno() {
+            if (sessionStorage.getItem('juno_session')) {
+                window.location.href = 'index.html';
+            }
+        }
+
+        proceedBtn.addEventListener('click', proceedToJuno);
+
+        window.addEventListener('load', async () => {
+            try {
+                const s = await (await fetch('/status')).json();
+                if (!s.auth_required) { window.location.replace('index.html'); return; }
+                if (!s.face_auth_available) {
+                    showStatus('❌ Face login is not available on the server (check the server window).', 'error');
+                    return;
+                }
+                const token = sessionStorage.getItem('juno_session');
+                if (token) {
+                    const r = await (await fetch('/auth/session', {
+                        headers: { 'Authorization': 'Bearer ' + token }
+                    })).json();
+                    if (r.valid) {
+                        showStatus(`✅ Already logged in as ${r.person}. Redirecting...`, 'success');
+                        setTimeout(() => window.location.replace('index.html'), 1000);
+                        return;
+                    }
+                    sessionStorage.removeItem('juno_session');
+                }
+            } catch (error) {
+                showStatus('❌ Cannot reach the JUNO server. Is it running?', 'error');
+                return;
+            }
             startCamera();
         });
     </script>

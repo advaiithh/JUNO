@@ -1,100 +1,36 @@
 # Python
 __pycache__/
 *.py[cod]
-*$py.class
-*.so
-.Python
-
-# Virtual Environment
 venv/
+.venv/
 env/
-ENV/
-env.bak/
-venv.bak/
-.venv
 
-# Large Model Files
-buffalo_l/
-checkpoint/
-models/buffalo_l/
-models/person_detection/
+# Downloaded models
+models/
 *.onnx
-*.pth
-*.pkl
 *.xml
 *.bin
 
-# Audio files
-*.wav
-*.mp3
-
-# Test images
-test_photo_*.jpg
-test_photo_*.png
-
-# User data
-conversation_memory.json
-piper_voice_config.json
-
-# Piper TTS (too large - users download separately)
-piper/piper.exe
+# Piper runtime files downloaded separately (see README)
 piper/*.dll
-piper/*.ort
-piper/espeak-ng-data/
 piper/voices/*.onnx
 piper/voices/*.json
 
-# Logs
+# Personal data - never commit
+registered_faces.json
+registered_faces*.pkl
+conversation_memory.json
+audio_out/
 logs/
-*.log
-
-# Memory/Cache
-memory/
 face_samples/
+*.wav
+*.mp3
 
-# IDE
+# Editors / OS
 .vscode/
 .idea/
 *.swp
-*.swo
-*~
-
-# OS
 .DS_Store
 Thumbs.db
 desktop.ini
-
-# Test files (not needed in repo)
-test_*.py
-*_test.py
-check_status.py
-fix_*.py
-
-# Extra documentation (not needed in repo)
-TESTING_GUIDE.py
-PERFORMANCE_GUIDE.py
-LIVE_VOICE_GUIDE.py
-VOICE_API_DOCS.md
-QUICKSTART.md
-START_HERE.md
-WEB_UI_GUIDE.md
-README.md
-
-# Old/unused files
-client.py
-audio_recorder.py
-stt.py
-tts.py
-live_voice_client.py
-recognition.py
-face_tracking.py
-voice_manager.py
-setup_*.py
-download_*.py
-generate_audio.py
-OPEN_JUNO.html
-
-# Build
-dist/
-build/
-*.egg-info/
+*.tmp
