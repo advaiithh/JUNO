@@ -189,5 +189,39 @@ def main():
         else:
             print("✗ Invalid command")
 
+def download_languages(codes):
+    """Download the recommended Piper voice for each language code (see languages.py)."""
+    from languages import LANGUAGES, voice_url, installed_voice
+    ok = True
+    for code in codes:
+        if code not in LANGUAGES:
+            print(f"✗ Unknown language '{code}'. Known: {', '.join(LANGUAGES)}")
+            ok = False
+            continue
+        name, native, key = LANGUAGES[code]
+        if installed_voice(code):
+            print(f"✓ {name} ({native}) voice already installed")
+            continue
+        print(f"\n{name} ({native}) -> {key}")
+        ok &= download_voice({"name": f"{name} - {key}", "url": voice_url(key), "file": f"{key}.onnx"})
+    return ok
+
+
 if __name__ == "__main__":
-    main()
+    import argparse
+    import sys
+    if sys.platform == "win32":                 # print Malayalam/Hindi names on Windows consoles
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    parser = argparse.ArgumentParser(description="Download / choose Piper voices")
+    parser.add_argument("--lang", nargs="+", metavar="CODE",
+                        help="download the voice for these languages, e.g. --lang ml hi ta")
+    parser.add_argument("--list", action="store_true", help="list languages and installed voices")
+    args = parser.parse_args()
+    if args.list:
+        from languages import language_list
+        for lang in language_list():
+            print(f"{lang['code']}  {lang['name']:11} {lang['native']:10} {'voice installed' if lang['voice'] else '-'}")
+    elif args.lang:
+        raise SystemExit(0 if download_languages(args.lang) else 1)
+    else:
+        main()

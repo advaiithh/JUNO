@@ -8,8 +8,9 @@ uvicorn>=0.29
 python-multipart>=0.0.9
 requests>=2.31
 
-# Speech-to-text
+# Speech-to-text and text-to-speech
 faster-whisper>=1.0
+piper-tts>=1.9
 
 # Vision / face login
 numpy>=1.26

@@ -203,6 +203,15 @@ h1{
 }
 .clear-btn:hover{border-color:rgba(255,255,255,.25);color:rgba(255,255,255,.6)}
 
+/* speech language switch */
+.lang-sel{
+  background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.12);
+  color:rgba(255,255,255,.7);padding:6px 14px;border-radius:16px;font-size:12px;
+  margin:2px 0 12px;outline:none;cursor:pointer;
+}
+.lang-sel option{color:#111}
+.msg-tag{display:block;font-size:10px;opacity:.55;margin-top:4px;letter-spacing:.3px}
+
 /* responsive */
 @media(max-width:520px){.card{padding:32px 22px 28px}}
 </style>
@@ -228,7 +237,11 @@ h1{
     <button class="mic-btn" id="micBtn" onclick="toggleMic()">🎤</button>
   </div>
 
-  <p class="instructions" id="instructions">Click the microphone to start</p>
+  <p class="instructions" id="instructions">Tap the mic and speak - I'll stop when you finish</p>
+
+  <select class="lang-sel" id="langSel" title="Language you will speak">
+    <option value="auto" selected>🌐 Auto-detect language</option>
+  </select>
 
   <div id="chatBox"></div>
 
@@ -281,6 +294,22 @@ async function lockJuno(){
   }catch(e){console.warn('Auth check failed:',e.message);}
 })();
 
+// ── Speech language: starts on Auto every time ──────────
+const langSel=document.getElementById('langSel');
+function fillLanguages(status){
+  const langs=status.languages||[];
+  const auto=(status.auto_languages||['en']).map(c=>(langs.find(l=>l.code===c)||{native:c}).native);
+  langSel.options[0].textContent='🌐 Auto-detect ('+auto.join(', ')+')';
+  for(const l of langs){
+    const o=document.createElement('option');
+    o.value=l.code;
+    o.textContent=l.native===l.name?l.name:`${l.native} (${l.name})`;
+    if(!l.voice)o.textContent+=' · text reply';
+    langSel.appendChild(o);
+  }
+  langSel.value='auto';
+}
+
 // ── State ───────────────────────────────────────────────
 let rec=null,chunks=[],recording=false,stream=null,busy=false;
 
@@ -298,11 +327,12 @@ function setBtn(ico,cls){
   const b=document.getElementById('micBtn');
   b.textContent=ico;b.className='mic-btn '+(cls||'');
 }
-function addMsg(role,text){
+function addMsg(role,text,tag){
   const box=document.getElementById('chatBox');
   const d=document.createElement('div');
   d.className='msg '+role;
   d.textContent=text;
+  if(tag){const t=document.createElement('span');t.className='msg-tag';t.textContent=tag;d.appendChild(t);}
   box.appendChild(d);
   box.scrollTop=box.scrollHeight;
   document.getElementById('clearBtn').style.display='inline-block';
@@ -319,6 +349,7 @@ function clearChat(){
   try{
     const d=await(await fetch('/status')).json();
     if(d.status==='running'){
+      fillLanguages(d);
       setStatus('Ready to listen','active');
       if(!d.stt_available)showErr('Speech-to-text not available.');
     }else{setStatus('Server not ready','error');}
@@ -327,6 +358,50 @@ function clearChat(){
     showErr('Server is offline. Run: python server.py');
   }
 })();
+
+// ── Voice activity detection: stop automatically when you finish talking ──
+const VAD={
+  frameMs:50,          // check the mic level every 50 ms
+  startMs:150,         // this much loud audio = you started speaking
+  endSilenceMs:1100,   // this much quiet after speaking = you finished
+  noSpeechMs:8000,     // give up if you don't start talking
+  maxMs:20000          // hard limit for one question
+};
+let vadCtx=null,vadTimer=null,cancelReason=null;
+
+function startVAD(micStream){
+  vadCtx=new (window.AudioContext||window.webkitAudioContext)();
+  const analyser=vadCtx.createAnalyser();
+  analyser.fftSize=1024;
+  vadCtx.createMediaStreamSource(micStream).connect(analyser);
+  const buf=new Float32Array(analyser.fftSize);
+  const t0=performance.now();
+  let noise=null,loudMs=0,quietMs=0,spoke=false;
+  vadTimer=setInterval(()=>{
+    analyser.getFloatTimeDomainData(buf);
+    let sum=0;for(let i=0;i<buf.length;i++)sum+=buf[i]*buf[i];
+    const rms=Math.sqrt(sum/buf.length);              // loudness of the last ~20 ms
+    const elapsed=performance.now()-t0;
+    if(noise===null)noise=rms;
+    const speakTh=Math.max(noise*3,0.012), quietTh=Math.max(noise*1.8,0.008);
+    if(rms<speakTh)                                   // learn the room's background noise level
+      noise=rms<noise?noise*0.7+rms*0.3:noise*0.995+rms*0.005;
+    if(rms>speakTh){
+      loudMs+=VAD.frameMs;quietMs=0;
+      if(!spoke&&loudMs>=VAD.startMs){spoke=true;setStatus('Listening... I stop when you pause','recording');}
+    }else if(rms<quietTh){
+      quietMs+=VAD.frameMs;
+      if(!spoke)loudMs=0;
+    }
+    if(spoke&&quietMs>=VAD.endSilenceMs)stopRec();
+    else if(!spoke&&elapsed>=VAD.noSpeechMs){cancelReason="I didn't hear anything - tap the mic and try again.";stopRec();}
+    else if(elapsed>=VAD.maxMs)stopRec();
+  },VAD.frameMs);
+}
+function stopVAD(){
+  if(vadTimer){clearInterval(vadTimer);vadTimer=null;}
+  if(vadCtx){vadCtx.close().catch(()=>{});vadCtx=null;}
+}
 
 // ── Toggle ──────────────────────────────────────────────
 async function toggleMic(){
@@ -353,8 +428,11 @@ async function startRec(){
     rec.onstop=processAudio;
     rec.start(100);
     recording=true;
+    cancelReason=null;
+    startVAD(stream);
+    setStatus('Listening... start speaking','recording');
     setBtn('⏹️','recording');
-    document.getElementById('instructions').textContent='Click to stop recording';
+    document.getElementById('instructions').textContent='Speak now - I stop automatically when you finish (or tap to stop)';
   }catch(err){
     const msg=err.name==='NotAllowedError'?'Permission denied — click 🔒 in address bar → Allow Microphone → Refresh.'
              :err.name==='NotFoundError'?'No microphone found.'
@@ -367,6 +445,7 @@ async function startRec(){
 // ── Stop ────────────────────────────────────────────────
 function stopRec(){
   if(rec&&recording){
+    stopVAD();
     rec.stop();stream.getTracks().forEach(t=>t.stop());
     recording=false;busy=true;
     document.getElementById('waveBars').classList.remove('active');
@@ -380,6 +459,7 @@ function stopRec(){
 // ── Process & Send ───────────────────────────────────────
 async function processAudio(){
   try{
+    if(cancelReason){showErr(cancelReason);setStatus('Ready to listen','active');cancelReason=null;resetUI();return;}
     if(!chunks.length){showErr('No audio. Try again.');resetUI();return;}
     const mime=rec.mimeType||'audio/webm';
     const ext=mime.includes('webm')?'webm':'wav';
@@ -389,15 +469,18 @@ async function processAudio(){
 
     const fd=new FormData();
     fd.append('file',blob,'recording.'+ext);
+    fd.append('language',langSel.value||'auto');
 
     setStatus('Thinking...','processing');
     const res=await api('/voice_chat',{method:'POST',body:fd});
-    if(!res.ok)throw new Error('Server error '+res.status);
-    const data=await res.json();
+    const data=await res.json().catch(()=>({error:'Server error '+res.status}));
+    if(!res.ok&&data.error==='No speech detected')throw new Error("I couldn't make out any words - please try again.");
+    if(!res.ok)throw new Error(data.error||('Server error '+res.status));
     if(data.error)throw new Error(data.error);
 
-    if(data.transcript)addMsg('user',data.transcript);
-    if(data.response)  addMsg('juno',data.response);
+    const langTag=data.language&&data.language!=='en'?'🌐 '+data.language_name:'';
+    if(data.transcript)addMsg('user',data.transcript,langTag);
+    if(data.response)  addMsg('juno',data.response,data.tts_error&&!data.audio_path?'🔇 '+data.tts_error:'');
 
     // ── Play TTS audio ──────────────────────────────────
     if(data.audio_path){
@@ -430,10 +513,11 @@ async function processAudio(){
 
 // ── Reset ─────────────────────────────────────────────
 function resetUI(){
+  stopVAD();
   recording=false;busy=false;
   setBtn('🎤');
   document.getElementById('micBtn').disabled=false;
-  document.getElementById('instructions').textContent='Click the microphone to start';
+  document.getElementById('instructions').textContent="Tap the mic and speak - I'll stop when you finish";
   document.getElementById('waveBars').classList.remove('active');
 }
 </script>

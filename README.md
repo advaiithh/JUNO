@@ -6,10 +6,10 @@ answers with a natural voice. No cloud services are needed.
 
 | Part | Technology |
 |---|---|
-| Speech-to-text | faster-whisper (`base`, CPU, English + Malayalam + more) |
+| Speech-to-text | faster-whisper `small` (+ a Malayalam fine-tuned model), auto language detection |
 | Brain | Ollama (`llama3.2:1b` by default) |
-| Text-to-speech | Piper |
-| Face login | dlib ResNet face embeddings (`face_recognition`) + blink liveness check |
+| Text-to-speech | Piper (`piper-tts`), one voice per language |
+| Face login | dlib ResNet face embeddings (`face_recognition`) + blink liveness check, streamed (< 5 s) |
 | Server / UI | FastAPI + a single-page web UI |
 | Optional | Room-occupancy tracker (OpenVINO person detection + DeepSORT) |
 
@@ -19,7 +19,8 @@ answers with a natural voice. No cloud services are needed.
 server.py            FastAPI server: login, speech-to-text, LLM, text-to-speech, commands
 face_auth.py         Face login (identity + blink liveness), shared face store
 register_face.py     Register / list / delete people who may log in
-voice_manager.py     Download and switch Piper voices
+voice_manager.py     Download Piper voices (python voice_manager.py --lang ml hi)
+languages.py         The 21 supported languages and their voices
 ui/auth.html         Face login page
 ui/index.html        Voice assistant page
 START_JUNO.bat       One-click start on Windows (start_juno.sh on Linux/macOS)
@@ -49,9 +50,18 @@ hardware/            Arduino sketch (servo)
 
 3. **Piper TTS** - download `piper_windows_amd64.zip` from
    https://github.com/rhasspy/piper/releases and extract it so that
-   `piper/piper.exe` and its `.dll` files sit in the `piper/` folder. Then pick a voice:
+   `piper/piper.exe` and its `.dll` files sit in the `piper/` folder (only needed
+   as a fallback - `piper-tts` from requirements.txt is used when installed). Then pick an
+   English voice, and add voices for other languages:
    ```powershell
    python voice_manager.py
+   python voice_manager.py --lang ml hi kn
+   python voice_manager.py --list
+   ```
+   For Malayalam speech *input*, also download the fine-tuned model (785 MB), which JUNO
+   uses automatically for Malayalam:
+   ```powershell
+   python -c "from huggingface_hub import snapshot_download; snapshot_download('smcproject/vegam-whisper-medium-ml-int8')"
    ```
 
 4. **Register your face** (good light, look at the camera):
@@ -70,8 +80,27 @@ Double-click **START_JUNO.bat**, or:
 venv\Scripts\python server.py
 ```
 
-Open http://localhost:8000 - look at the camera and **blink once** to log in, then
-click the microphone and speak. The **Lock** button logs you out.
+Open http://localhost:8000 - look at the camera and **blink once** to log in (it
+unlocks about a second after the blink; each attempt is decided within 5 seconds).
+Then tap the microphone and speak - recording **stops by itself** when you pause
+(about 1 second of silence). The **Lock** button logs you out.
+
+## Languages
+
+The language menu starts on **Auto-detect**, which chooses between English and every
+language you have a voice for. You can also pick one of the 21 languages directly
+(English, Malayalam, Hindi, Tamil, Telugu, Kannada, Bengali, Marathi, Gujarati, Urdu,
+Arabic, Spanish, French, German, Italian, Portuguese, Russian, Chinese, Japanese,
+Korean, Turkish). JUNO answers in the language you spoke; without a voice for that
+language the answer is shown as text only.
+
+| Setting (environment variable) | Default | Purpose |
+|---|---|---|
+| `JUNO_WHISPER_MODEL` | `small` | Main speech model (`base` faster, `medium` more accurate) |
+| `JUNO_WHISPER_MODEL_ML` | `smcproject/vegam-whisper-medium-ml-int8` | Malayalam speech model |
+| `JUNO_LANGUAGE_DETECT_MODEL` | `base` | Model that picks the language in Auto mode |
+| `JUNO_OLLAMA_MODEL` | `llama3.2:1b` | Chat model - a larger multilingual one (e.g. `gemma3:4b`) answers much better in Indian languages |
+| `JUNO_PORT` | `8000` | Server port |
 
 You can test face login from the terminal with `python face_auth.py`.
 

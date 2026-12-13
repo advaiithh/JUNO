@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-from fastapi import FastAPI, File, UploadFile, Depends, Header, HTTPException
+from fastapi import FastAPI, File, Form, UploadFile, Depends, Header, HTTPException
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
@@ -14,6 +14,7 @@ import secrets
 import threading
 import subprocess
 import tempfile
+import wave
 import platform
 from pathlib import Path
 from datetime import datetime
@@ -26,10 +27,12 @@ if sys.platform == 'win32':
     sys.stderr.reconfigure(encoding='utf-8')
 
 BASE_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(BASE_DIR))
+import languages as L
 
 # Import face authentication module
 try:
-    from face_auth import verify_sequence, load_people
+    from face_auth import verify_sequence, load_people, LivenessSession
     FACE_AUTH_AVAILABLE = True
     print("[OK] Face authentication module loaded")
 except Exception as e:
@@ -44,12 +47,27 @@ MAX_AUTH_ATTEMPTS_PER_MIN = 20
 MAX_AUTH_FRAMES = 40
 MAX_FRAME_BYTES = 2 * 1024 * 1024
 
+# Speech-to-text model. Measured on this laptop (CPU, int8, noisy test speech):
+#   base : 4.9% word errors, ~1.3 s     small: 0.8% word errors, ~2.1 s  (default)
+# Override with JUNO_WHISPER_MODEL=base (faster) or medium (more accurate, slower).
+WHISPER_MODEL = os.getenv("JUNO_WHISPER_MODEL", "small")
+# Languages Whisper "small" handles poorly get a dedicated fine-tuned model, loaded the
+# first time that language is used (only if already downloaded - see README).
+STT_MODEL_FOR_LANGUAGE = {
+    "ml": os.getenv("JUNO_WHISPER_MODEL_ML", "smcproject/vegam-whisper-medium-ml-int8"),
+}
+STT_THREADS = max(1, (os.cpu_count() or 2) // 2)
+# Small fast model used only to pick the language in "Auto" mode: 0.65 s vs 1.8 s with
+# "small", and no mistakes in testing when choosing between the installed languages.
+LANGUAGE_DETECT_MODEL = os.getenv("JUNO_LANGUAGE_DETECT_MODEL", "base")
+# Vocabulary hint so Whisper spells the assistant's name and app names correctly
+STT_PROMPT_EN = "JUNO voice assistant. Open Notepad, calculator, Chrome, file explorer, terminal. What time is it?"
+
 try:
     from faster_whisper import WhisperModel
     STT_AVAILABLE = True
-    # Use BASE model for better accuracy with good speed (2-3s for typical audio)
-    stt_model = WhisperModel("base", device="cpu", compute_type="int8", num_workers=4)
-    print("[OK] Whisper model loaded: BASE (balanced accuracy & speed)")
+    stt_model = WhisperModel(WHISPER_MODEL, device="cpu", compute_type="int8", cpu_threads=STT_THREADS)
+    print(f"[OK] Whisper model loaded: {WHISPER_MODEL}")
 except ImportError:
     STT_AVAILABLE = False
     print("[WARNING] faster_whisper not installed. STT features disabled.")
@@ -74,6 +92,9 @@ if ui_path.exists():
 sessions = {}             # token -> {"person", "created", "last_seen", "confidence"}
 _sessions_lock = threading.Lock()
 _auth_attempts = []       # timestamps of recent login attempts (rate limit)
+_login_attempts = {}      # attempt id -> (LivenessSession, started) for streaming login
+ATTEMPT_ID_RE = re.compile(r"^[A-Za-z0-9-]{8,64}$")
+ATTEMPT_MAX_SECONDS = 15
 
 
 def _new_session(person, confidence):
@@ -118,7 +139,8 @@ def require_session(authorization: Optional[str] = Header(default=None)):
 
 
 OLLAMA_URL = "http://localhost:11434/api/generate"
-OLLAMA_MODEL = "llama3.2:1b"  # Fast 1B model (~2-3s) — change to llama3.1:8b for higher quality
+# Fast 1B model by default. For better Indian-language replies try JUNO_OLLAMA_MODEL=gemma3:4b
+OLLAMA_MODEL = os.getenv("JUNO_OLLAMA_MODEL", "llama3.2:1b")
 PIPER_EXE = str(BASE_DIR / "piper" / ("piper.exe" if sys.platform == "win32" else "piper"))
 
 # Generated speech is written here with random names and served only from here
@@ -146,10 +168,23 @@ def get_active_voice():
 
 PIPER_VOICE = get_active_voice()
 
-TTS_AVAILABLE = os.path.exists(PIPER_EXE) and os.path.exists(PIPER_VOICE)
+# piper-tts (Python) is the newer Piper engine: it supports all current voices (the old
+# piper.exe can't read e.g. the Malayalam voice) and keeps each voice loaded in memory.
+try:
+    try:
+        from piper_tts import PiperVoice      # piper-tts >= 1.9
+    except ImportError:
+        from piper import PiperVoice
+    PIPER_LIB = True
+except Exception:
+    PIPER_LIB = False
+_voices = {}                       # voice path -> loaded PiperVoice
+_tts_lock = threading.Lock()
+
+TTS_AVAILABLE = os.path.exists(PIPER_VOICE) and (PIPER_LIB or os.path.exists(PIPER_EXE))
 
 if TTS_AVAILABLE:
-    print(f"[OK] TTS Voice loaded: {Path(PIPER_VOICE).name}")
+    print(f"[OK] TTS: {'piper-tts' if PIPER_LIB else 'piper.exe'}, English voice {Path(PIPER_VOICE).name}")
 else:
     print(f"[WARNING] TTS not available - Voice file missing: {PIPER_VOICE}")
 
@@ -330,17 +365,20 @@ def launch_application(app_name, user_text=""):
         print(f"[ERROR] Failed to launch {app_name}: {e}")
         return f"I tried to open {app_name}, but encountered an error. Please try opening it manually."
 
-def call_llm(prompt, tokens=100, system_prompt=None):
-    """Call LLM with optimized settings for speed
-    Supports multilingual conversations including Malayalam
-    """
+def call_llm(prompt, tokens=100, system_prompt=None, language="en"):
+    """Call the local LLM. `language` is the code detected from the user's speech;
+    the reply is requested in that language (and script)."""
+    num_ctx = 512
     try:
-        # Enhanced system prompt for multilingual support
         if system_prompt is None:
-            system_prompt = (
-                "You are JUNO, a voice assistant. Be concise (1-2 sentences max). "
-                "Respond in the same language the user uses."
-            )
+            system_prompt = "You are JUNO, a voice assistant. Be concise (1-2 sentences max). "
+            if language != "en" and language in L.LANGUAGES:
+                name, native, _ = L.LANGUAGES[language]
+                system_prompt += (f"The user is speaking {name}. Reply ONLY in {name} ({native}), "
+                                  f"written in {name} script.")
+                tokens, num_ctx = max(tokens, 150), 1024   # these scripts need many more tokens per word
+            else:
+                system_prompt += "Reply in English."
         
         full_prompt = f"{system_prompt}\n\n{prompt}"
         
@@ -356,7 +394,7 @@ def call_llm(prompt, tokens=100, system_prompt=None):
                     "temperature": 0.5,
                     "top_k": 20,
                     "top_p": 0.85,
-                    "num_ctx": 512,   # Small context = fast
+                    "num_ctx": num_ctx,   # small context = fast
                     "num_thread": 8   # Use all CPU threads
                 }
             },
@@ -394,54 +432,98 @@ def decode_audio_16k(path, sample_rate=16000):
     return np.concatenate(chunks, axis=1).reshape(-1).astype(np.float32) / 32768.0
 
 
-def transcribe_audio(audio_path, language=None):
+_stt_models = {}
+
+
+def stt_model_for(language):
+    """The Whisper model to use for a language: a fine-tuned one if configured and
+    downloaded, otherwise the default model."""
+    name = STT_MODEL_FOR_LANGUAGE.get(language)
+    if not name:
+        return stt_model, WHISPER_MODEL
+    if name not in _stt_models:
+        try:
+            t = time.time()
+            # these are larger (medium) models: use every core
+            _stt_models[name] = WhisperModel(name, device="cpu", compute_type="int8",
+                                             cpu_threads=os.cpu_count() or 4, local_files_only=True)
+            print(f"[OK] Loaded {language} speech model {name} ({time.time() - t:.1f}s)")
+        except Exception as e:
+            print(f"[WARNING] {name} not available ({e}); using {WHISPER_MODEL} for {language}")
+            _stt_models[name] = None
+    model = _stt_models[name]
+    return (model, name) if model else (stt_model, WHISPER_MODEL)
+
+
+_detector = None
+
+
+def language_detector():
+    global _detector
+    if _detector is None:
+        try:
+            _detector = WhisperModel(LANGUAGE_DETECT_MODEL, device="cpu", compute_type="int8",
+                                     cpu_threads=STT_THREADS)
+        except Exception as e:
+            print(f"[WARNING] Language detector {LANGUAGE_DETECT_MODEL} unavailable ({e}); using {WHISPER_MODEL}")
+            _detector = stt_model
+    return _detector
+
+
+def auto_languages():
+    """Languages 'Auto' chooses between: English plus every language with a voice
+    installed. (Restricting the choice stops accented English being misread as
+    another language.)"""
+    return ["en"] + [lang["code"] for lang in L.language_list() if lang["voice"] and lang["code"] != "en"]
+
+
+def transcribe_audio(audio_path, language="auto"):
     """
-    Convert audio file to text using faster_whisper with optimizations
-    Supports multiple languages including Malayalam
+    Speech -> text with faster-whisper. Returns (text, error, language_code).
+    language: a code from languages.py (e.g. "en", "ml", "hi") or "auto".
+    Auto costs one extra model pass (~1.5 s) unless only English is installed.
     """
     if not STT_AVAILABLE:
-        return None, "STT not available. Install faster_whisper."
-    
+        return None, "STT not available. Install faster_whisper.", None
+
     try:
-        # Language codes: None = auto-detect, "ml" = Malayalam, "en" = English
-        # Whisper supports: en, ml, hi, ta, te, kn, and many more
-        transcribe_params = {
-            "beam_size": 1,  # Greedy - fastest transcription
-            "vad_filter": True,  # Filter out non-speech
-            "vad_parameters": dict(
-                min_silence_duration_ms=300,  # Faster VAD
-                threshold=0.5  # More sensitive voice detection
-            ),
-            "condition_on_previous_text": True,  # Use context for better accuracy
-            "temperature": 0.0  # Deterministic output (most accurate)
-        }
-        
-        # Add language if specified, otherwise auto-detect
-        if language:
-            transcribe_params["language"] = language
-            print(f"[INFO] Transcribing with language: {language}")
-        else:
-            print("[INFO] Auto-detecting language (supports English, Malayalam, and more)")
-        
         audio = decode_audio_16k(audio_path)
         if audio.size == 0:
-            return None, "No audio found in recording"
-        segments, info = stt_model.transcribe(audio, **transcribe_params)
-        
-        # Log detected language
-        detected_lang = info.language if hasattr(info, 'language') else 'unknown'
-        print(f"[INFO] Detected language: {detected_lang}")
-        
-        text = ""
-        for segment in segments:
-            text += segment.text + " "
-        
-        result = text.strip()
-        print(f"[OK] Transcribed: '{result[:50]}...' (length: {len(result)}, lang: {detected_lang})")
-        return result, None
+            return None, "No audio found in recording", None
+
+        if language not in L.LANGUAGES:
+            candidates = auto_languages()
+            if len(candidates) == 1:
+                language = candidates[0]
+            else:
+                _, _, probs = language_detector().detect_language(audio, vad_filter=True)
+                probs = dict(probs)
+                language = max(candidates, key=lambda c: probs.get(c, 0.0))
+                print(f"[INFO] Auto language among {candidates}: {language} (p={probs.get(language, 0):.2f})")
+
+        model, model_name = stt_model_for(language)
+        dedicated = model is not stt_model      # fine-tuned medium model (e.g. Malayalam)
+        params = {
+            "language": language,
+            # beam search: fewer mistakes. Fine-tuned models were as accurate with greedy
+            # decoding in testing and 40% faster (Malayalam 14.8 s -> 8.5 s).
+            "beam_size": 1 if dedicated else 5,
+            "vad_filter": True,             # drop silence/noise before decoding
+            "vad_parameters": dict(min_silence_duration_ms=500, threshold=0.5),
+            "condition_on_previous_text": False,   # short commands: avoids repeated/hallucinated text
+            "temperature": 0.0 if dedicated else (0.0, 0.2, 0.4),   # retry warmer only if garbled
+        }
+        if language == "en":
+            params["initial_prompt"] = STT_PROMPT_EN
+
+        t = time.time()
+        segments, info = model.transcribe(audio, **params)
+        text = " ".join(seg.text.strip() for seg in segments).strip()
+        print(f"[OK] Transcribed ({model_name}, {language}, {time.time() - t:.1f}s): '{text[:60]}'")
+        return text, None, language
     except Exception as e:
         print(f"[ERROR] Transcription error: {str(e)}")
-        return None, f"Transcription error: {str(e)}"
+        return None, f"Transcription error: {str(e)}", None
 
 
 def _cleanup_old_audio():
@@ -454,34 +536,55 @@ def _cleanup_old_audio():
             pass
 
 
-def synthesize_speech(text):
+def voice_for(language):
+    """Piper voice file for a language (None if no voice is installed for it)."""
+    if language in (None, "en"):
+        return PIPER_VOICE
+    path = L.installed_voice(language)
+    return str(path) if path else None
+
+
+def _load_voice(voice_path):
+    voice = _voices.get(voice_path)
+    if voice is None:
+        voice = _voices[voice_path] = PiperVoice.load(voice_path)
+    return voice
+
+
+def synthesize_speech(text, language="en"):
     """
-    Convert text to speech using Piper TTS.
+    Text -> speech with Piper in the given language.
     Returns (file_name, error); the file lives in AUDIO_DIR under a random name.
     """
     if not TTS_AVAILABLE:
         return None, "TTS not available. Install Piper."
+    voice_path = voice_for(language)
+    if voice_path is None:
+        name = L.LANGUAGES.get(language, (language,))[0]
+        return None, f"No {name} voice installed. Run: python voice_manager.py --lang {language}"
 
     try:
         _cleanup_old_audio()
         output_name = f"{secrets.token_hex(16)}.wav"
-        abs_output_file = AUDIO_DIR / output_name
-
-        result = subprocess.run([
-            PIPER_EXE,
-            "--model", PIPER_VOICE,
-            "--output_file", str(abs_output_file)
-        ], input=text.encode('utf-8'), capture_output=True, timeout=30)
-
-        if result.returncode == 0 and abs_output_file.exists():
-            return output_name, None
+        out = AUDIO_DIR / output_name
+        if PIPER_LIB:
+            with _tts_lock:
+                voice = _load_voice(voice_path)
+                with wave.open(str(out), "wb") as wav:
+                    voice.synthesize_wav(text, wav)
         else:
-            error_msg = result.stderr.decode() if result.stderr else "Unknown error"
-            return None, f"TTS error: {error_msg}"
+            result = subprocess.run([PIPER_EXE, "--model", voice_path, "--output_file", str(out)],
+                                    input=text.encode('utf-8'), capture_output=True, timeout=30)
+            if result.returncode != 0:
+                return None, f"TTS error: {result.stderr.decode('utf-8', 'replace')[-300:]}"
+        if out.exists() and out.stat().st_size > 44:
+            return output_name, None
+        return None, "TTS produced no audio"
     except subprocess.TimeoutExpired:
         return None, "TTS synthesis timed out"
     except Exception as e:
         return None, f"TTS error: {str(e)}"
+
 
 # ==================== AUTHENTICATION ENDPOINTS ====================
 
@@ -527,11 +630,87 @@ def verify_login(frames: List[UploadFile] = File(...)):
 
     token = _new_session(result.person, result.confidence) if result.authenticated else None
     print(f"[AUTH] {'OK ' + str(result.person) if result.authenticated else 'rejected'}: {result.message}")
+    if result.stats:
+        print(f"[AUTH]   details: {result.stats}")
     return {
         "authenticated": result.authenticated,
         "person": result.person,
         "confidence": result.confidence,
         "liveness": result.liveness,
+        "message": result.message,
+        "session_token": token,
+        "expires_in": SESSION_IDLE_SECONDS if token else None,
+    }
+
+
+def _decode_frames(frames):
+    images = []
+    for upload in frames:
+        data = upload.file.read(MAX_FRAME_BYTES + 1)
+        if len(data) > MAX_FRAME_BYTES:
+            raise HTTPException(status_code=400, detail="Frame too large")
+        img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+        if img is not None:
+            images.append(img)
+    return images
+
+
+@app.post("/auth/stream")
+def stream_login(attempt: str = Form(...), final: bool = Form(False),
+                 frames: List[UploadFile] = File(default=[])):
+    """
+    Fast face login. The browser sends small batches of frames while the camera is
+    running; the server decides as soon as a registered face has blinked, typically
+    1-2 seconds after the blink. The browser stops after ~4.5 s and sends final=true.
+    """
+    if not FACE_AUTH_AVAILABLE:
+        return JSONResponse(status_code=503, content={
+            "done": True, "authenticated": False, "message": "Face authentication not available on the server"})
+    if not ATTEMPT_ID_RE.fullmatch(attempt):
+        return JSONResponse(status_code=400, content={"done": True, "authenticated": False, "message": "Bad attempt id"})
+
+    now = time.time()
+    with _sessions_lock:
+        for key in [k for k, (_, t) in _login_attempts.items() if now - t > ATTEMPT_MAX_SECONDS]:
+            del _login_attempts[key]
+        entry = _login_attempts.get(attempt)
+        if entry is None:
+            _auth_attempts[:] = [t for t in _auth_attempts if now - t < 60]
+            if len(_auth_attempts) >= MAX_AUTH_ATTEMPTS_PER_MIN:
+                return JSONResponse(status_code=429, content={
+                    "done": True, "authenticated": False, "message": "Too many attempts. Wait a minute and try again."})
+            _auth_attempts.append(now)
+    if entry is None:
+        try:
+            entry = (LivenessSession(), now)
+        except Exception as e:
+            return {"done": True, "authenticated": False, "message": f"Could not read registered faces: {e}"}
+        with _sessions_lock:
+            _login_attempts[attempt] = entry
+    live = entry[0]
+
+    result = None
+    for img in _decode_frames(frames):
+        if live.total >= MAX_AUTH_FRAMES * 2:
+            break
+        result = live.add(img)
+        if result is not None:
+            break
+    if result is None and (final or live.total >= MAX_AUTH_FRAMES * 2):
+        result = live.decide(final=True)
+    if result is None:
+        return {"done": False, "frames": live.total}
+
+    with _sessions_lock:
+        _login_attempts.pop(attempt, None)
+    token = _new_session(result.person, result.confidence) if result.authenticated else None
+    print(f"[AUTH] {'OK ' + str(result.person) if result.authenticated else 'rejected'}: {result.message}")
+    print(f"[AUTH]   details: {result.stats}")
+    return {
+        "done": True,
+        "authenticated": result.authenticated,
+        "person": result.person,
+        "confidence": result.confidence,
         "message": result.message,
         "session_token": token,
         "expires_in": SESSION_IDLE_SECONDS if token else None,
@@ -569,6 +748,7 @@ async def chat(request: dict, session=Depends(require_session)):
     global conversation_history
     
     prompt = request.get("message", "")
+    language = request.get("language", "en") if request.get("language") in L.LANGUAGES else "en"
     if not prompt:
         return {"error": "No message provided", "response": None, "audio_path": None}
 
@@ -590,21 +770,21 @@ async def chat(request: dict, session=Depends(require_session)):
             full_prompt += f"{msg['role']}: {msg['content']}\n"
         full_prompt += "assistant:"
 
-        reply = call_llm(full_prompt, tokens=50)
+        reply = call_llm(full_prompt, tokens=50, language=language)
 
         conversation_history.append({"role": "assistant", "content": reply})
         save_conversation_memory()
 
-    # Generate audio if TTS is available
+    # Generate audio if TTS is available (command replies are English)
     audio_file = None
     if TTS_AVAILABLE:
-        audio_file, _ = synthesize_speech(reply)
+        audio_file, _ = synthesize_speech(reply, "en" if commands else language)
 
-    return {"response": reply, "audio_path": audio_file, "command_executed": bool(commands)}
+    return {"response": reply, "audio_path": audio_file, "command_executed": bool(commands), "language": language}
 
 
 @app.post("/stt")
-async def transcribe(file: UploadFile = File(...), session=Depends(require_session)):
+async def transcribe(file: UploadFile = File(...), language: str = Form("auto"), session=Depends(require_session)):
     """
     Transcribe audio file to text
     """
@@ -618,8 +798,7 @@ async def transcribe(file: UploadFile = File(...), session=Depends(require_sessi
             tmp_file.write(content)
             tmp_path = tmp_file.name
         
-        # Transcribe with auto language detection
-        text, error = transcribe_audio(tmp_path, language=None)
+        text, error, language = transcribe_audio(tmp_path, language=language)
         
         # Clean up
         os.unlink(tmp_path)
@@ -627,12 +806,12 @@ async def transcribe(file: UploadFile = File(...), session=Depends(require_sessi
         if error:
             return {"error": error, "text": None}
         
-        return {"text": text, "error": None}
+        return {"text": text, "language": language, "error": None}
     except Exception as e:
         return {"error": str(e), "text": None}
 
 @app.post("/tts")
-def text_to_speech(text: str, session=Depends(require_session)):
+def text_to_speech(text: str, language: str = "en", session=Depends(require_session)):
     """
     Convert text to speech
     """
@@ -640,7 +819,7 @@ def text_to_speech(text: str, session=Depends(require_session)):
         return {"error": "TTS not available. Install Piper.", "audio_file": None}
     
     try:
-        output_file, error = synthesize_speech(text)
+        output_file, error = synthesize_speech(text, language)
         
         if error:
             return {"error": error, "audio_file": None}
@@ -650,7 +829,7 @@ def text_to_speech(text: str, session=Depends(require_session)):
         return {"error": str(e), "audio_file": None}
 
 @app.post("/voice_chat")
-async def voice_chat(file: UploadFile = File(...), session=Depends(require_session)):
+async def voice_chat(file: UploadFile = File(...), language: str = Form("auto"), session=Depends(require_session)):
     """
     Complete voice interaction: STT -> LLM -> TTS
     """
@@ -673,8 +852,8 @@ async def voice_chat(file: UploadFile = File(...), session=Depends(require_sessi
             tmp_path = tmp_file.name
         
         print(f"[INFO] Saved audio to {tmp_path}, transcribing...")
-        # Auto-detect language (supports English, Malayalam, and many others)
-        user_text, stt_error = transcribe_audio(tmp_path, language=None)
+        # language comes from the page's language switch: a language code or "auto"
+        user_text, stt_error, language = transcribe_audio(tmp_path, language=language)
         
         # Clean up temp file
         try:
@@ -710,7 +889,7 @@ async def voice_chat(file: UploadFile = File(...), session=Depends(require_sessi
                 full_prompt += f"{msg['role']}: {msg['content']}\n"
             full_prompt += "assistant:"
 
-            reply = call_llm(full_prompt, tokens=50)
+            reply = call_llm(full_prompt, tokens=50, language=language)
             print(f"[INFO] LLM response: {reply[:100]}...")
             conversation_history.append({"role": "assistant", "content": reply})
             save_conversation_memory()
@@ -721,7 +900,7 @@ async def voice_chat(file: UploadFile = File(...), session=Depends(require_sessi
         
         if TTS_AVAILABLE:
             print("[INFO] Generating speech...")
-            audio_file, tts_error = synthesize_speech(reply)
+            audio_file, tts_error = synthesize_speech(reply, "en" if commands else language)
             if tts_error:
                 print(f"[WARNING] TTS error: {tts_error}")
             else:
@@ -731,7 +910,9 @@ async def voice_chat(file: UploadFile = File(...), session=Depends(require_sessi
             "transcript": user_text,
             "response": reply,
             "audio_path": audio_file,
-            "tts_error": tts_error
+            "tts_error": tts_error,
+            "language": language,
+            "language_name": L.LANGUAGES[language][1] if language in L.LANGUAGES else language,
         }
         print(f"[INFO] Returning response: transcript={bool(user_text)}, response={bool(reply)}, audio={bool(audio_file)}")
         return result
@@ -791,6 +972,9 @@ def status():
         "tts_voice": Path(PIPER_VOICE).name if TTS_AVAILABLE else None,
         "face_auth_available": FACE_AUTH_AVAILABLE,
         "auth_required": REQUIRE_AUTH,
+        "stt_model": WHISPER_MODEL if STT_AVAILABLE else None,
+        "languages": L.language_list(),
+        "auto_languages": auto_languages(),
     }
 
 if __name__ == "__main__":
@@ -835,8 +1019,19 @@ if __name__ == "__main__":
                 print(f"[WARNING] Preload returned status {r.status_code}")
         except Exception as e:
             print(f"[WARNING] LLM preload failed: {e}")
+        # Load the English voice and any per-language speech models now, not on first use
+        try:
+            if PIPER_LIB and TTS_AVAILABLE:
+                with _tts_lock:
+                    _load_voice(PIPER_VOICE)
+            if STT_AVAILABLE:
+                if len(auto_languages()) > 1:
+                    language_detector()
+                for code in auto_languages():
+                    stt_model_for(code)
+        except Exception as e:
+            print(f"[WARNING] Model preload failed: {e}")
 
-    import threading
     threading.Thread(target=_preload_llm, daemon=True).start()
 
-    uvicorn.run(app, host="127.0.0.1", port=8000)
+    uvicorn.run(app, host="127.0.0.1", port=int(os.getenv("JUNO_PORT", "8000")))

@@ -212,7 +212,8 @@
         <div class="instructions">
             <h3>📋 Instructions</h3>
             <ul>
-                <li>Position your face in the center, in good light</li>
+                <li>Keep your <strong>whole face</strong> (forehead to chin) inside the oval</li>
+                <li>Face a light - avoid a bright window behind you</li>
                 <li>Look directly at the camera</li>
                 <li><strong>Blink once</strong> when asked (proves you're not a photo)</li>
                 <li>Only one person should be in view</li>
@@ -237,8 +238,8 @@
         const proceedBtn = document.getElementById('proceedBtn');
         const status = document.getElementById('status');
 
-        const FRAMES = 24;          // ~3 seconds of video per attempt
-        const INTERVAL_MS = 120;
+        const FRAME_MS = 125;       // ~8 frames per second
+        const ATTEMPT_MS = 4500;    // every attempt is decided within 5 seconds
         let stream = null;
         let running = false;
 
@@ -268,17 +269,44 @@
             video.srcObject = null;
         }
 
-        // Grab a short burst of frames so the server can check for a blink (liveness)
-        async function captureBurst() {
+        function newAttemptId() {
+            return crypto.randomUUID ? crypto.randomUUID()
+                 : Date.now().toString(36) + Math.random().toString(36).slice(2);
+        }
+
+        // One login attempt: frames are captured continuously and streamed to the server
+        // in small batches; the server answers "done" as soon as it has seen you blink.
+        async function loginAttempt() {
+            const attempt = newAttemptId();
+            const t0 = performance.now();
+            const queue = [];
             canvas.width = video.videoWidth;
             canvas.height = video.videoHeight;
-            const blobs = [];
-            for (let i = 0; i < FRAMES; i++) {
+            const timer = setInterval(() => {
                 ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-                blobs.push(await new Promise(r => canvas.toBlob(r, 'image/jpeg', 0.85)));
-                await sleep(INTERVAL_MS);
+                canvas.toBlob(b => {
+                    if (!b) return;
+                    queue.push(b);
+                    if (queue.length > 4) queue.shift();   // server busy: keep only the newest frames
+                }, 'image/jpeg', 0.8);
+            }, FRAME_MS);
+            try {
+                while (true) {
+                    const final = performance.now() - t0 >= ATTEMPT_MS;
+                    if (!final && queue.length < 2) { await sleep(30); continue; }
+                    const fd = new FormData();
+                    fd.append('attempt', attempt);
+                    fd.append('final', final ? 'true' : 'false');
+                    queue.splice(0).forEach((b, i) => fd.append('frames', b, `f${i}.jpg`));
+                    const response = await fetch('/auth/stream', { method: 'POST', body: fd });
+                    const result = await response.json();
+                    if (result.done || !response.ok || final) {
+                        return { result, status: response.status, seconds: (performance.now() - t0) / 1000 };
+                    }
+                }
+            } finally {
+                clearInterval(timer);
             }
-            return blobs;
         }
 
         async function loginLoop() {
@@ -286,35 +314,33 @@
             running = true;
             while (running) {
                 try {
-                    showStatus('👁️ Look at the camera and BLINK once...', 'info');
-                    const blobs = await captureBurst();
-                    showStatus('🔍 Verifying...', 'info');
-
-                    const formData = new FormData();
-                    blobs.forEach((b, i) => formData.append('frames', b, `frame${i}.jpg`));
-                    const response = await fetch('/auth/verify', { method: 'POST', body: formData });
-                    const result = await response.json();
+                    showStatus('👁️ Keep your whole face inside the oval and BLINK once...', 'info');
+                    const { result, status: code, seconds } = await loginAttempt();
 
                     if (result.authenticated && result.session_token) {
                         running = false;
                         sessionStorage.setItem('juno_session', result.session_token);
                         stopCamera();
-                        showStatus(`✅ ${result.message} (${result.confidence.toFixed(1)}% match)`, 'success');
+                        showStatus(`✅ ${result.message} (unlocked in ${seconds.toFixed(1)} s, ` +
+                                   `${result.confidence.toFixed(1)}% match)`, 'success');
                         proceedBtn.style.display = 'block';
-                        setTimeout(proceedToJuno, 1500);
+                        setTimeout(proceedToJuno, 1200);
                         return;
                     }
-                    if (response.status === 503) {
+                    if (code === 503) {
                         running = false;
                         showStatus('❌ ' + result.message, 'error');
                         return;
                     }
-                    showStatus('🔁 ' + result.message, 'warning');
-                    await sleep(response.status === 429 ? 20000 : 1500);
+                    showStatus('🔁 ' + (result.message || 'Try again'), 'warning');
+                    await sleep(code === 429 ? 20000 : 1200);
                 } catch (error) {
-                    showStatus(`⚠️ Verification error: ${error.message}`, 'warning');
+                    const offline = error instanceof TypeError;   // fetch() network failure
+                    showStatus(offline
+                        ? '⚠️ Cannot reach the JUNO server - is it still running? (start it with START_JUNO.bat)'
+                        : `⚠️ Verification error: ${error.message}`, 'warning');
                     console.error('Verification error:', error);
-                    await sleep(2000);
+                    await sleep(offline ? 4000 : 2000);
                 }
             }
         }

@@ -34,15 +34,13 @@ def sharpness(bgr, loc):
 
 
 def capture_samples(camera_index=0):
-    backend = cv2.CAP_DSHOW if sys.platform == "win32" else cv2.CAP_ANY
-    cap = cv2.VideoCapture(camera_index, backend)
-    if not cap.isOpened():
-        print("ERROR: Could not open the camera.")
+    cap, message = face_auth.open_camera(camera_index)
+    if cap is None:
+        print("ERROR:", message)
         return None
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
-    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+    print(message)
 
-    samples, last = [], 0.0
+    samples, last, bad_frames = [], 0.0, 0
     hint = "Look at the camera"
     try:
         while len(samples) < SAMPLES:
@@ -50,6 +48,13 @@ def capture_samples(camera_index=0):
             if not ok:
                 print("ERROR: Could not read from the camera.")
                 return None
+            if not face_auth.frame_looks_valid(frame):
+                bad_frames += 1
+                if bad_frames > 60:              # ~2 seconds of static/black
+                    print("ERROR:", face_auth.CAMERA_BUSY_MESSAGE)
+                    return None
+                continue
+            bad_frames = 0
             view = frame.copy()
             now = time.time()
             if now - last >= CAPTURE_INTERVAL:
