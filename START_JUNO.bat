@@ -13,7 +13,7 @@ set "PY=python"
 if exist "venv\Scripts\python.exe" set "PY=venv\Scripts\python.exe"
 
 :: Already running?
-curl -s http://localhost:8000/status >nul 2>&1
+curl -s http://127.0.0.1:8000/status >nul 2>&1
 if %errorlevel% equ 0 (
     echo [OK] Server already running
     goto :open_ui
@@ -39,7 +39,7 @@ start "JUNO Server" cmd /k ""%PY%" server.py"
 echo [..] Waiting for the server (loading speech models)...
 for /l %%i in (1,1,60) do (
     timeout /t 1 /nobreak >nul
-    curl -s http://localhost:8000/status >nul 2>&1 && goto :open_ui
+    curl -s http://127.0.0.1:8000/status >nul 2>&1 && goto :open_ui
 )
 echo [!] Server is taking long to start - check the "JUNO Server" window.
 
@@ -47,7 +47,7 @@ echo [!] Server is taking long to start - check the "JUNO Server" window.
 echo.
 echo [OK] Opening JUNO in your browser...
 echo      Look at the camera and blink once to log in.
-start http://localhost:8000/
+start http://127.0.0.1:8000/
 echo.
 echo Keep the "JUNO Server" window open while you use JUNO.
 echo Press any key to close this window...

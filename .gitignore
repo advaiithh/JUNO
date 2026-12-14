@@ -19,7 +19,7 @@ piper/voices/*.json
 # Personal data - never commit
 registered_faces.json
 registered_faces*.pkl
-conversation_memory.json
+conversation_memory*.json
 audio_out/
 logs/
 face_samples/

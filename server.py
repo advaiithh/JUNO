@@ -12,12 +12,14 @@ import json
 import time
 import secrets
 import threading
+import shutil
 import subprocess
 import tempfile
 import wave
 import platform
 from pathlib import Path
 from datetime import datetime
+from concurrent.futures import ThreadPoolExecutor
 import cv2
 import numpy as np
 
@@ -138,7 +140,23 @@ def require_session(authorization: Optional[str] = Header(default=None)):
     return session
 
 
-OLLAMA_URL = "http://localhost:11434/api/generate"
+# 127.0.0.1, not "localhost": on Windows "localhost" tries IPv6 first and waits ~2 s
+# before falling back to IPv4 - that added 2.1 s to every answer.
+OLLAMA_HOST = os.getenv("JUNO_OLLAMA_HOST", "http://127.0.0.1:11434")
+# /api/chat sends the conversation as real system/user/assistant messages (the model's
+# own chat format). Pasting it as one "user: ... assistant:" text blob confused the model.
+OLLAMA_URL = f"{OLLAMA_HOST}/api/chat"
+_ollama = requests.Session()          # reuse one connection instead of reconnecting each time
+# Ollama RELOADS the model (2-3 s) whenever these change between requests, so every
+# request - including the startup warm-up - uses exactly the same values.
+LLM_OPTIONS = {"num_ctx": 1024, "temperature": 0.5, "top_k": 20, "top_p": 0.85}
+LLM_KEEP_ALIVE = "60m"                # stay in memory for an hour between questions
+SYSTEM_PROMPT = (
+    "You are JUNO, a friendly and helpful voice assistant running on the user's own computer. "
+    "Answer every question directly and correctly in one or two short sentences that sound natural "
+    "when spoken aloud. Greetings and everyday questions are always fine to answer - never refuse them. "
+    "Do not use lists, markdown or emojis."
+)
 # Fast 1B model by default. For better Indian-language replies try JUNO_OLLAMA_MODEL=gemma3:4b
 OLLAMA_MODEL = os.getenv("JUNO_OLLAMA_MODEL", "llama3.2:1b")
 PIPER_EXE = str(BASE_DIR / "piper" / ("piper.exe" if sys.platform == "win32" else "piper"))
@@ -215,6 +233,27 @@ def save_conversation_memory():
     except Exception as e:
         print(f"[WARNING] Could not save memory: {e}")
 
+_REFUSAL_RE = re.compile(r"^\s*I\s*(can't|cannot|can not|won't|will not|am unable to|'m unable to)\s+"
+                         r"(engage|assist|help with|provide|fulfil|fulfill|create|respond|answer|discuss)", re.I)
+
+
+def worth_remembering(reply):
+    """Errors and refusals are not saved: once in the history, the small model tends to
+    copy them into later answers (that is how 'Hello' got a hate-speech refusal)."""
+    text = (reply or "").strip()
+    return bool(text) and not text.startswith(("[WARNING]", "LLM Error")) and not _REFUSAL_RE.match(text)
+
+
+def remember_turn(user_text, reply):
+    global conversation_history
+    if not worth_remembering(reply):
+        print("[INFO] Not saving this exchange to memory (error or refusal)")
+        return
+    conversation_history += [{"role": "user", "content": user_text}, {"role": "assistant", "content": reply}]
+    conversation_history = conversation_history[-MAX_HISTORY:]
+    save_conversation_memory()
+
+
 # Load existing memory on startup
 load_conversation_memory()
 
@@ -288,7 +327,7 @@ def handle_all_commands(commands, user_text=""):
                 parts.append("Memory cleared!")
             elif cmd_value == "MUSIC_DETECTION_REQUESTED":
                 music_reply = call_llm(
-                    f"user: {user_text}\nassistant:",
+                    user_text,
                     tokens=80,
                     system_prompt=(
                         "The user is asking about music or a song. "
@@ -365,43 +404,33 @@ def launch_application(app_name, user_text=""):
         print(f"[ERROR] Failed to launch {app_name}: {e}")
         return f"I tried to open {app_name}, but encountered an error. Please try opening it manually."
 
-def call_llm(prompt, tokens=100, system_prompt=None, language="en"):
-    """Call the local LLM. `language` is the code detected from the user's speech;
-    the reply is requested in that language (and script)."""
-    num_ctx = 512
+def call_llm(user_text, tokens=60, system_prompt=None, language="en", history=None):
+    """Ask the local LLM. `history` is a list of previous {"role", "content"} messages;
+    `language` is the code detected from the user's speech (the reply is requested in
+    that language and script)."""
     try:
         if system_prompt is None:
-            system_prompt = "You are JUNO, a voice assistant. Be concise (1-2 sentences max). "
+            system_prompt = SYSTEM_PROMPT
             if language != "en" and language in L.LANGUAGES:
                 name, native, _ = L.LANGUAGES[language]
-                system_prompt += (f"The user is speaking {name}. Reply ONLY in {name} ({native}), "
+                system_prompt += (f" The user is speaking {name}. Reply ONLY in {name} ({native}), "
                                   f"written in {name} script.")
-                tokens, num_ctx = max(tokens, 150), 1024   # these scripts need many more tokens per word
-            else:
-                system_prompt += "Reply in English."
-        
-        full_prompt = f"{system_prompt}\n\n{prompt}"
-        
-        response = requests.post(
+                tokens = max(tokens, 150)   # these scripts need many more tokens per word
+        messages = [{"role": "system", "content": system_prompt}, *(history or []),
+                    {"role": "user", "content": user_text}]
+        response = _ollama.post(
             OLLAMA_URL,
             json={
                 "model": OLLAMA_MODEL,
-                "prompt": full_prompt,
+                "messages": messages,
                 "stream": False,
-                "keep_alive": "10m",   # Keep model in RAM for 10 minutes
-                "options": {
-                    "num_predict": tokens,
-                    "temperature": 0.5,
-                    "top_k": 20,
-                    "top_p": 0.85,
-                    "num_ctx": num_ctx,   # small context = fast
-                    "num_thread": 8   # Use all CPU threads
-                }
+                "keep_alive": LLM_KEEP_ALIVE,
+                "options": {**LLM_OPTIONS, "num_predict": tokens},
             },
             timeout=60
         )
         if response.status_code == 200:
-            return response.json()["response"]
+            return response.json()["message"]["content"].strip()
         else:
             return f"LLM Error: {response.status_code}. Make sure Ollama is running."
     except requests.exceptions.Timeout:
@@ -456,6 +485,20 @@ def stt_model_for(language):
 
 
 _detector = None
+_sure_detector = None
+
+
+def sure_language_detector():
+    """A second copy of the main model used only for the careful language check, so it
+    doesn't queue behind the speculative English transcription running on stt_model."""
+    global _sure_detector
+    if _sure_detector is None:
+        try:
+            _sure_detector = WhisperModel(WHISPER_MODEL, device="cpu", compute_type="int8", cpu_threads=STT_THREADS)
+        except Exception as e:
+            print(f"[WARNING] Second detector unavailable ({e}); sharing {WHISPER_MODEL}")
+            _sure_detector = stt_model
+    return _sure_detector
 
 
 def language_detector():
@@ -470,6 +513,41 @@ def language_detector():
     return _detector
 
 
+# Auto mode only switches away from English when it is clearly sure. Measured: English
+# is detected at >=0.75 confidence, but the fast detector gets Indian languages wrong
+# about 1 time in 3 (often at 0.1-0.4), and accented English was once read as Hindi (0.41).
+AUTO_FAST_ENGLISH_MIN = 0.60    # fast detector says English this confidently -> English
+AUTO_OTHER_MIN = 0.60           # another language needs this confidence (accurate model)...
+AUTO_OTHER_VS_ENGLISH = 2.0     # ...and must be at least this many times likelier than English
+
+
+def _probs(model, audio, candidates):
+    """Probability of each allowed language, renormalised to add up to 1. (Raw Whisper
+    probabilities also go to languages you never use: your English measured only 0.14
+    raw, but 0.88 compared with Malayalam/Hindi/Kannada.)"""
+    _, _, probs = model.detect_language(audio, vad_filter=True)
+    probs = dict(probs)
+    sub = {c: probs.get(c, 0.0) for c in candidates}
+    total = sum(sub.values()) or 1.0
+    return {c: p / total for c, p in sub.items()}
+
+
+def choose_language(audio, candidates):
+    """Pick the spoken language for Auto mode; falls back to English when unsure."""
+    fast = _probs(language_detector(), audio, candidates)
+    top = max(fast, key=fast.get)
+    if top == "en" and fast["en"] >= AUTO_FAST_ENGLISH_MIN:
+        print(f"[INFO] Auto language: en (fast detector p={fast['en']:.2f})")
+        return "en"
+    sure = _probs(sure_language_detector(), audio, candidates)   # slower but much more accurate
+    top = max(sure, key=sure.get)
+    if top != "en" and sure[top] >= AUTO_OTHER_MIN and sure[top] >= AUTO_OTHER_VS_ENGLISH * sure["en"]:
+        print(f"[INFO] Auto language: {top} (p={sure[top]:.2f}, en={sure['en']:.2f})")
+        return top
+    print(f"[INFO] Auto language: en (not sure - best other was {top} p={sure[top]:.2f}, en={sure['en']:.2f})")
+    return "en"
+
+
 def auto_languages():
     """Languages 'Auto' chooses between: English plus every language with a voice
     installed. (Restricting the choice stops accented English being misread as
@@ -477,11 +555,47 @@ def auto_languages():
     return ["en"] + [lang["code"] for lang in L.language_list() if lang["voice"] and lang["code"] != "en"]
 
 
+def _run_stt(audio, language):
+    """Transcribe already-decoded audio in a known language. Returns (text, model_name)."""
+    model, model_name = stt_model_for(language)
+    dedicated = model is not stt_model      # fine-tuned medium model (e.g. Malayalam)
+    params = {
+        "language": language,
+        # beam search: fewer mistakes. Fine-tuned models were as accurate with greedy
+        # decoding in testing and 40% faster (Malayalam 14.8 s -> 8.5 s).
+        "beam_size": 1 if dedicated else 5,
+        "vad_filter": True,             # drop silence/noise before decoding
+        "vad_parameters": dict(min_silence_duration_ms=500, threshold=0.5),
+        "condition_on_previous_text": False,   # short commands: avoids repeated/hallucinated text
+        "temperature": 0.0 if dedicated else (0.0, 0.2, 0.4),   # retry warmer only if garbled
+    }
+    if language == "en":
+        params["initial_prompt"] = STT_PROMPT_EN
+    t = time.time()
+    segments, _ = model.transcribe(audio, **params)
+    kept = []
+    for seg in segments:
+        # Whisper's own warning signs of made-up text: very repetitive output
+        # ("प्रज़ावावावावा...") or low confidence on audio that is probably not speech.
+        if seg.compression_ratio > 2.4 or (seg.no_speech_prob > 0.6 and seg.avg_logprob < -1.0):
+            print(f"[INFO] Dropped unreliable segment: {seg.text[:50]!r}")
+            continue
+        kept.append(seg.text.strip())
+    text = " ".join(kept).strip()
+    print(f"[OK] Transcribed ({model_name}, {language}, {time.time() - t:.1f}s): '{text[:60]}'")
+    return text, model_name
+
+
+_stt_pool = ThreadPoolExecutor(max_workers=1)
+
+
 def transcribe_audio(audio_path, language="auto"):
     """
     Speech -> text with faster-whisper. Returns (text, error, language_code).
     language: a code from languages.py (e.g. "en", "ml", "hi") or "auto".
-    Auto costs one extra model pass (~1.5 s) unless only English is installed.
+    In Auto mode the English transcription starts at the same time as language
+    detection (they use different CPU cores); if the language is English - the usual
+    case - the text is already done (saves ~0.4 s).
     """
     if not STT_AVAILABLE:
         return None, "STT not available. Install faster_whisper.", None
@@ -491,35 +605,21 @@ def transcribe_audio(audio_path, language="auto"):
         if audio.size == 0:
             return None, "No audio found in recording", None
 
+        english_guess = None
         if language not in L.LANGUAGES:
             candidates = auto_languages()
             if len(candidates) == 1:
                 language = candidates[0]
             else:
-                _, _, probs = language_detector().detect_language(audio, vad_filter=True)
-                probs = dict(probs)
-                language = max(candidates, key=lambda c: probs.get(c, 0.0))
-                print(f"[INFO] Auto language among {candidates}: {language} (p={probs.get(language, 0):.2f})")
+                english_guess = _stt_pool.submit(_run_stt, audio, "en")
+                language = choose_language(audio, candidates)
 
-        model, model_name = stt_model_for(language)
-        dedicated = model is not stt_model      # fine-tuned medium model (e.g. Malayalam)
-        params = {
-            "language": language,
-            # beam search: fewer mistakes. Fine-tuned models were as accurate with greedy
-            # decoding in testing and 40% faster (Malayalam 14.8 s -> 8.5 s).
-            "beam_size": 1 if dedicated else 5,
-            "vad_filter": True,             # drop silence/noise before decoding
-            "vad_parameters": dict(min_silence_duration_ms=500, threshold=0.5),
-            "condition_on_previous_text": False,   # short commands: avoids repeated/hallucinated text
-            "temperature": 0.0 if dedicated else (0.0, 0.2, 0.4),   # retry warmer only if garbled
-        }
-        if language == "en":
-            params["initial_prompt"] = STT_PROMPT_EN
-
-        t = time.time()
-        segments, info = model.transcribe(audio, **params)
-        text = " ".join(seg.text.strip() for seg in segments).strip()
-        print(f"[OK] Transcribed ({model_name}, {language}, {time.time() - t:.1f}s): '{text[:60]}'")
+        if english_guess is not None and language == "en":
+            text, _ = english_guess.result()
+        else:
+            # Not English: transcribe in the right language now; the discarded English
+            # guess finishes in the background on its own cores.
+            text, _ = _run_stt(audio, language)
         return text, None, language
     except Exception as e:
         print(f"[ERROR] Transcription error: {str(e)}")
@@ -760,20 +860,8 @@ async def chat(request: dict, session=Depends(require_session)):
         reply = handle_all_commands(commands, prompt)
     else:
         # Step 2: No commands found — use LLM
-        conversation_history.append({"role": "user", "content": prompt})
-
-        if len(conversation_history) > MAX_HISTORY:
-            conversation_history = conversation_history[-MAX_HISTORY:]
-
-        full_prompt = ""
-        for msg in conversation_history:
-            full_prompt += f"{msg['role']}: {msg['content']}\n"
-        full_prompt += "assistant:"
-
-        reply = call_llm(full_prompt, tokens=50, language=language)
-
-        conversation_history.append({"role": "assistant", "content": reply})
-        save_conversation_memory()
+        reply = call_llm(prompt, language=language, history=conversation_history[-MAX_HISTORY:])
+        remember_turn(prompt, reply)
 
     # Generate audio if TTS is available (command replies are English)
     audio_file = None
@@ -781,6 +869,30 @@ async def chat(request: dict, session=Depends(require_session)):
         audio_file, _ = synthesize_speech(reply, "en" if commands else language)
 
     return {"response": reply, "audio_path": audio_file, "command_executed": bool(commands), "language": language}
+
+
+def _save_upload(content):
+    """Write an uploaded recording to a temp file named after its REAL format
+    (from the file's first bytes, not the browser's label)."""
+    head = content[:12]
+    ext = (".wav" if head[:4] == b"RIFF" else ".webm" if head[:4] == bytes.fromhex("1a45dfa3")
+           else ".ogg" if head[:4] == b"OggS" else ".mp4" if head[4:8] == b"ftyp" else ".bin")
+    with tempfile.NamedTemporaryFile(delete=False, suffix=ext) as tmp_file:
+        tmp_file.write(content)
+        return tmp_file.name
+
+
+def _keep_failed_upload(path, content_type):
+    """Keep the last unreadable recording in audio_out/ so the problem can be diagnosed."""
+    try:
+        dest = AUDIO_DIR / ("failed_upload" + Path(path).suffix)
+        shutil.copyfile(path, dest)
+        with open(dest, "rb") as f:
+            head = f.read(16).hex(" ")
+        print(f"[DEBUG] Kept unreadable recording: {dest} ({dest.stat().st_size} bytes, "
+              f"browser said {content_type!r}, starts with {head})")
+    except Exception as e:
+        print(f"[DEBUG] Could not keep failed upload: {e}")
 
 
 @app.post("/stt")
@@ -792,15 +904,10 @@ async def transcribe(file: UploadFile = File(...), language: str = Form("auto"),
         return {"error": "STT not available. Install faster_whisper.", "text": None}
     
     try:
-        # Save uploaded file temporarily
-        with tempfile.NamedTemporaryFile(delete=False, suffix=".wav") as tmp_file:
-            content = await file.read()
-            tmp_file.write(content)
-            tmp_path = tmp_file.name
-        
+        tmp_path = _save_upload(await file.read())
         text, error, language = transcribe_audio(tmp_path, language=language)
-        
-        # Clean up
+        if error:
+            _keep_failed_upload(tmp_path, file.content_type)
         os.unlink(tmp_path)
         
         if error:
@@ -844,16 +951,19 @@ async def voice_chat(file: UploadFile = File(...), language: str = Form("auto"),
     
     try:
         print("[INFO] Received audio file, starting transcription...")
-        # Step 1: Transcribe audio (handle both WAV and WebM)
-        file_ext = ".webm" if file.content_type == "audio/webm" else ".wav"
-        with tempfile.NamedTemporaryFile(delete=False, suffix=file_ext) as tmp_file:
-            content = await file.read()
-            tmp_file.write(content)
-            tmp_path = tmp_file.name
-        
+        # Step 1: Transcribe audio (the page sends 16 kHz WAV; other formats also work)
+        t_start = time.time()
+        tmp_path = _save_upload(await file.read())
+        try:   # keep the latest recording for diagnosis (auto-deleted after 10 minutes)
+            shutil.copyfile(tmp_path, AUDIO_DIR / ("last_recording" + Path(tmp_path).suffix))
+        except OSError:
+            pass
         print(f"[INFO] Saved audio to {tmp_path}, transcribing...")
         # language comes from the page's language switch: a language code or "auto"
         user_text, stt_error, language = transcribe_audio(tmp_path, language=language)
+        t_stt = time.time()
+        if stt_error:
+            _keep_failed_upload(tmp_path, file.content_type)
         
         # Clean up temp file
         try:
@@ -879,21 +989,11 @@ async def voice_chat(file: UploadFile = File(...), language: str = Form("auto"),
         else:
             # Normal conversation with LLM
             print("[INFO] Processing with LLM...")
-            conversation_history.append({"role": "user", "content": user_text})
-
-            if len(conversation_history) > MAX_HISTORY:
-                conversation_history = conversation_history[-MAX_HISTORY:]
-
-            full_prompt = ""
-            for msg in conversation_history:
-                full_prompt += f"{msg['role']}: {msg['content']}\n"
-            full_prompt += "assistant:"
-
-            reply = call_llm(full_prompt, tokens=50, language=language)
+            reply = call_llm(user_text, language=language, history=conversation_history[-MAX_HISTORY:])
             print(f"[INFO] LLM response: {reply[:100]}...")
-            conversation_history.append({"role": "assistant", "content": reply})
-            save_conversation_memory()
+            remember_turn(user_text, reply)
         
+        t_llm = time.time()
         # Step 3: Convert response to speech
         audio_file = None
         tts_error = None
@@ -906,11 +1006,18 @@ async def voice_chat(file: UploadFile = File(...), language: str = Form("auto"),
             else:
                 print(f"[INFO] Audio generated: {audio_file}")
         
+        t_end = time.time()
+        timings = {"speech_to_text": round(t_stt - t_start, 1), "thinking": round(t_llm - t_stt, 1),
+                   "voice": round(t_end - t_llm, 1), "total": round(t_end - t_start, 1)}
+        print(f"[TIME] language={language} | speech-to-text {timings['speech_to_text']}s | "
+              f"{'command' if commands else 'AI'} {timings['thinking']}s | voice {timings['voice']}s | "
+              f"total {timings['total']}s")
         result = {
             "transcript": user_text,
             "response": reply,
             "audio_path": audio_file,
             "tts_error": tts_error,
+            "timings": timings,
             "language": language,
             "language_name": L.LANGUAGES[language][1] if language in L.LANGUAGES else language,
         }
@@ -1007,28 +1114,27 @@ if __name__ == "__main__":
 
     # Preload LLM model into RAM so first request is fast
     def _preload_llm():
-        try:
-            print(f"[INFO] Preloading {OLLAMA_MODEL} into memory...")
-            r = requests.post(OLLAMA_URL, json={
-                "model": OLLAMA_MODEL, "prompt": "hi", "stream": False,
-                "options": {"num_predict": 1}
-            }, timeout=60)
-            if r.status_code == 200:
-                print(f"[OK] {OLLAMA_MODEL} loaded and ready (fast responses expected)")
-            else:
-                print(f"[WARNING] Preload returned status {r.status_code}")
-        except Exception as e:
-            print(f"[WARNING] LLM preload failed: {e}")
-        # Load the English voice and any per-language speech models now, not on first use
+        print(f"[INFO] Warming up {OLLAMA_MODEL} and the speech models...")
+        # same options as real questions -> Ollama never has to reload the model later;
+        # this also caches the system prompt so later questions start faster
+        reply = call_llm("Hello")
+        if reply.startswith(("[WARNING]", "LLM Error")):
+            print(f"[WARNING] LLM warm-up failed: {reply}")
+        else:
+            print(f"[OK] {OLLAMA_MODEL} loaded and ready")
+        # Warm up what an English question needs, so the first question is as fast as
+        # the rest. The big Malayalam model (~800 MB RAM) and the second detector load
+        # only when first needed - this PC is short of free memory.
         try:
             if PIPER_LIB and TTS_AVAILABLE:
                 with _tts_lock:
                     _load_voice(PIPER_VOICE)
             if STT_AVAILABLE:
+                warm = np.zeros(16000, dtype=np.float32)
                 if len(auto_languages()) > 1:
-                    language_detector()
-                for code in auto_languages():
-                    stt_model_for(code)
+                    language_detector().detect_language(warm)
+                list(stt_model.transcribe(warm, language="en", beam_size=1, vad_filter=False)[0])
+            print("[OK] Warm-up finished - JUNO is ready")
         except Exception as e:
             print(f"[WARNING] Model preload failed: {e}")
 
