@@ -1,38 +1,74 @@
-# JUNO - Private AI Desktop Agent with Face Login
+# JUNO - Private Agentic AI Desktop Assistant
 
-JUNO is a voice-controlled AI **agent** that runs entirely on your own computer. It lives on
-your desktop as a floating orb: log in with your face (plus a blink to prove you're live),
-press **Ctrl+Alt+J** from any app and talk. JUNO decides which of its 22 tools to use - it can
-change the volume, read your screen, set reminders, search YouTube, find files and more - and
-answers with a natural voice. No cloud services are needed.
+JUNO is a voice-controlled AI **agent** that runs entirely on your own computer. It lives on your
+desktop as an animated orb: log in with your face (plus a blink to prove you're live), then say
+**"Hey JUNO"** or press **Ctrl+Alt+J** from any app. JUNO decides what to do - it chooses among 29
+tools to control the volume, read your screen, set reminders, search the web, find files, check the
+weather and more - shows every step it takes, **asks before doing anything risky**, and answers
+with a natural voice. Nothing leaves your PC except optional lookups (weather, Wikipedia, openFDA).
+
+**Speed:** from the end of your sentence to JUNO's first spoken word takes about **1 second**
+(median 1.06 s on a laptop with a 4 GB GPU; it was 8.6 s before the optimisations described below).
 
 | Part | Technology |
 |---|---|
-| Speech-to-text | faster-whisper `small` (+ a Malayalam fine-tuned model), auto language detection |
-| Brain | Ollama (`llama3.2:3b` by default, runs on the GPU) |
-| Text-to-speech | Piper (`piper-tts`), one voice per language |
-| Face login | dlib ResNet face embeddings (`face_recognition`) + blink liveness check, streamed (< 5 s) |
-| Agent | Ollama tool calling, 22 tools with relevance guards, every step shown in the UI |
-| Desktop app | pywebview (frameless always-on-top orb) + pystray tray icon + global hotkey |
-| Server / UI | FastAPI + web UI (the same pages run in the desktop app and the browser) |
-| Optional | Room-occupancy tracker (OpenVINO person detection + DeepSORT) |
+| Agent | Ollama tool calling (`llama3.2:3b`, GPU), 29 tools, relevance guards, confirmation before risky actions, streamed events |
+| Reflex layer | Strict rules turn common commands into tool calls with **no LLM call** (answers in ~0.2 s) |
+| Speech-to-text | faster-whisper: `base.en` first (0.6 s), `small` if unsure, Malayalam model, auto language detection |
+| Wake word | "Hey JUNO" via `tiny.en` (0.3 s) - other speech is dropped, never stored |
+| Text-to-speech | Piper, spoken sentence by sentence while the answer is still being written |
+| Face login | dlib ResNet embeddings + blink liveness check, streamed (< 5 s) |
+| Desktop app | pywebview (frameless always-on-top window) + pystray tray icon + global hotkey |
+| UI | Animated canvas orb, live agent timeline, confirm cards, latency HUD (`ui/desktop.html`) |
+| Server | FastAPI, NDJSON event streams, session-token security |
+
+## How a request flows
+
+```
+                        +--> reflex skills (skills.py) -----------------------+  0 LLM calls
+  voice / text -------->|    "volume to 30", "pause", "battery", "timer 5 min"  |
+  (Hey JUNO, tap,       |                                                       v
+   Ctrl+Alt+J)          +--> LLM agent (agent.py): sees only the tools whose  run tool
+                        |    guard matches the request; streams its answer       |
+                        |         |                         risky? --> asks "Allow?" first
+                        |         +--> tool call --> guard --> run tool            |
+                        |                                                          v
+                        +----------------------------------> reply from the tool's own template
+                                                              (replies.py) - no 2nd LLM call
+  every finished sentence is spoken at once (Piper) while the rest is still being written
+```
+
+What made it fast (measured, not guessed):
+
+| Finding | Fix | Effect |
+|---|---|---|
+| Every tool request cost two LLM calls | Reflex rules for common commands + replies written from templates | tool requests 5-38 s -> ~0.2 s |
+| `localhost` -> IPv6 attempt, 2 s fallback on Windows | Ollama at `127.0.0.1`, one reused connection | -2.1 s |
+| Ollama reloaded the model when options changed | identical options everywhere, `keep_alive` 60 min | -2-3 s per switch |
+| The laptop GPU powers down after ~15 s idle; the next request pays 2-3 s | Keep-warm heartbeat every 7 s while JUNO is in use | idle penalty gone |
+| `base.en` equals `small.en` on accuracy for commands (5.3% vs 5.3% word errors) at 3x the speed | Fast model first, `small` only when unsure | STT 3 s -> 0.9 s |
+| Replies waited for the whole answer | Stream tokens; speak each finished sentence (first chunk may end at a comma) | long answers start in ~0.7 s |
 
 ## Project structure
 
 ```
-juno_desktop.py      Desktop app: orb window, tray icon, Ctrl+Alt+J hotkey (JUNO_Desktop.bat)
-server.py            FastAPI server: login, speech-to-text, agent, text-to-speech, commands
-agent.py             Agent loop: LLM -> tool calls -> guard -> run tool -> result back to the LLM
+juno_desktop.py      Desktop app: window, tray icon, Ctrl+Alt+J hotkey (JUNO_Desktop.bat)
+server.py            FastAPI server: login, speech pipeline, streaming endpoints, routing
+agent.py             Streaming agent: guards, tool loop, confirmation, template replies
+skills.py            Reflex layer: strict command patterns -> tool calls (no LLM)
+replies.py           Spoken reply, icon and confirmation question for every tool
 tools.py             Everyday, memory, camera and medicine tools
-pc_tools.py          PC-control tools: volume, brightness, media, web, reminders, screen, files...
+pc_tools.py          PC tools: volume, brightness, media, web, reminders, screen, files,
+                     screenshots, notes, lock, close app, weather, Wikipedia, briefing
+wake.py              "Hey JUNO" wake phrase detection
 face_auth.py         Face login (identity + blink liveness), shared face store
 register_face.py     Register / list / delete people who may log in
 voice_manager.py     Download Piper voices (python voice_manager.py --lang ml hi)
 languages.py         The 21 supported languages and their voices
 ui/auth.html         Face login page
-ui/desktop.html      The floating orb (desktop app)
-ui/index.html        Full voice assistant page (browser)
-START_JUNO.bat       One-click start on Windows (start_juno.sh on Linux/macOS)
+ui/desktop.html      The assistant UI (desktop window and browser)
+ui/index.html        Simple voice page (legacy)
+START_JUNO.bat       One-click start in the browser (start_juno.sh on Linux/macOS)
 piper/               Piper TTS engine + voices
 face_tracking.py     Optional room-occupancy tracker (uses deepsort_utils/)
 download_person_model.py, notebook_utils.py   Download the tracker's OpenVINO model
@@ -85,28 +121,41 @@ hardware/            Arduino sketch (servo)
 
 Double-click **JUNO_Desktop.bat** (no console window), or `venv\Scripts\python juno_desktop.py`.
 
-- A small orb window appears in the bottom-right corner, always on top. Log in with your face once.
-- **Ctrl+Alt+J** from any app (or tap the orb) - speak - JUNO stops listening when you pause.
-- You can also type in the box. Tool chips under each answer show what JUNO did.
-- **—** hides JUNO to the tray; the tray icon has Show / Talk / Always on top / Quit.
+- A window appears in the bottom-right corner, always on top. Log in with your face once.
+- **Talk:** tap the orb or press **Ctrl+Alt+J** from any app, speak, and JUNO stops listening when you pause.
+- **Hands-free:** turn on *Hands-free* (⚙ settings) and just say **"Hey JUNO, what time is it?"**.
+  Say only "Hey JUNO" and it answers "Yes?" and listens; after any answer you have 7 seconds to
+  follow up *without* repeating the wake word (the ring around the orb counts down).
+- **Interrupt:** press **Esc**, tap the orb, or (beta, in settings) start talking while JUNO speaks.
+- **Confirm:** risky actions (lock the PC, close an app) show an *Allow / Deny* card - or say "yes" / "no".
+- The activity panel shows which route answered (⚡ Reflex, 🧠 Agent, 💬 Chat, 🛡 Confirm), every tool
+  call with its arguments and timing, and the number of LLM calls. The ⚡ pill shows the time to first word.
+- **—** hides JUNO to the tray; the tray menu has Show / Talk / Always on top / Quit.
 - Logs: `logs/juno_desktop.log`. Change the hotkey with `JUNO_HOTKEY`, e.g. `ctrl+shift+space`.
 
 ### What you can ask
 
-| Say | Tool |
-|---|---|
-| "Turn the volume down to 30" · "Mute" | `set_volume` |
-| "Make the screen brighter" | `set_brightness` |
-| "Pause the music" · "Next song" | `media_control` |
-| "Open YouTube" · "Search YouTube for lofi music" | `open_website`, `web_search` |
-| "Remind me in 10 minutes to stretch" · "Set a 5 minute timer" | `set_reminder` (spoken when due) |
-| "What's on my screen?" · "Explain this error" | `read_screen` (local vision model `gemma3:4b`) |
-| "Summarise what I copied" | `read_clipboard` |
-| "How much battery do I have?" | `system_status` |
-| "Find my resume" → "Open the first one" | `find_files`, `open_file` |
-| "Remember my favourite colour is blue" | `remember_fact` / `recall_facts` |
-| "Who's in front of the camera?" · "What am I holding?" | `who_is_here`, `look_at_camera` |
-| "What is 1234 times 5678?" · "What time is it?" | `calculator`, `get_datetime` |
+| Say | Tool | Route |
+|---|---|---|
+| "Turn the volume down to 30" · "Mute" · "Louder" | `set_volume` | reflex |
+| "Make the screen brighter" · "Brightness 60" | `set_brightness` | reflex |
+| "Pause the music" · "Next song" | `media_control` | reflex |
+| "Open YouTube" · "Search YouTube for lofi music" · "Google best pizza" | `open_website`, `web_search` | reflex |
+| "Remind me in 10 minutes to stretch" · "Set a 5 minute timer" | `set_reminder` (spoken when due) | reflex |
+| "What is 25 times 4?" · "15 percent of 240" | `calculator` | reflex |
+| "What time is it?" · "Open notepad and calculator" | `get_datetime`, `open_app` | reflex |
+| "How much battery do I have?" | `system_status` | reflex |
+| "Take a screenshot" · "Make a note that the viva is Monday" | `take_screenshot`, `create_note` | reflex |
+| "Find my resume and then open the first one" | `find_files`, `open_file` | reflex |
+| "Good morning" / "Give me my briefing" | `daily_briefing` (time, battery, reminders, weather) | reflex |
+| "What's the weather?" · "Weather in Tokyo" | `get_weather` (remembers your city) | reflex |
+| "What's on my screen?" · "Explain this error" | `read_screen` (local vision model `gemma3:4b`) | reflex |
+| "Lock the computer" · "Close notepad" | `lock_computer`, `close_app` - **asks first** | reflex + confirm |
+| "Tell me about Alan Turing" | `wiki_summary` (Wikipedia) | agent |
+| "Summarise what I copied" | `read_clipboard` | agent |
+| "Can I take ibuprofen with warfarin?" · "I have chest pain" | `check_drug_interactions`, `check_red_flags` (demo rules, not medical advice) | agent |
+| "Remember that I live in Kochi" · "Who's in front of the camera?" | `remember_fact`, `who_is_here`, `look_at_camera` | agent |
+| anything else ("Who wrote Hamlet?") | answered by the LLM, streamed | chat |
 
 `read_screen` and `look_at_camera` need `ollama pull gemma3:4b`; on a 4 GB GPU the first use
 takes ~10-15 s while the vision model loads.
@@ -119,10 +168,8 @@ Double-click **START_JUNO.bat**, or:
 venv\Scripts\python server.py
 ```
 
-Open http://localhost:8000 - look at the camera and **blink once** to log in (it
-unlocks about a second after the blink; each attempt is decided within 5 seconds).
-Then tap the microphone and speak - recording **stops by itself** when you pause
-(about 1 second of silence). The **Lock** button logs you out.
+Open http://127.0.0.1:8000 - look at the camera and **blink once** to log in (about a second after the
+blink; every attempt is decided within 5 seconds). You get the same assistant UI as the desktop window.
 
 ## Languages
 
@@ -140,22 +187,33 @@ language the answer is shown as text only.
 | `JUNO_LANGUAGE_DETECT_MODEL` | `base` | Model that picks the language in Auto mode |
 | `JUNO_OLLAMA_MODEL` | `llama3.2:3b` | Chat model. `gemma3:4b` answers better in Malayalam but needs more GPU memory (slower on 4 GB GPUs); `llama3.2:1b` uses the least memory |
 | `JUNO_PORT` | `8000` | Server port |
+| `JUNO_FAST_STT_MODEL` | `base.en` | Fast English speech model tried first (`""` = always use the main model) |
+| `JUNO_FAST_STT_MIN_LOGPROB` | `-0.8` | Confidence below which the main model re-transcribes |
+| `JUNO_KEEP_WARM_SECONDS` | `7` | Heartbeat that keeps the GPU awake between questions (`0` = off) |
+| `JUNO_KEEP_WARM_WINDOW` | `900` | Stop the heartbeat after this many idle seconds |
+| `JUNO_AGENT` | `1` | `0` = plain chat without tools |
+| `JUNO_HOTKEY` | `ctrl+alt+j` | Global hotkey of the desktop app |
+| `JUNO_VISION_MODEL` | `gemma3:4b` | Model for screen and camera questions |
 
 You can test face login from the terminal with `python face_auth.py`.
 
-## Voice commands
+## How JUNO decides
 
-Handled instantly (no LLM); anything else goes to the AI:
+1. **Reflex skills** (`skills.py`): whole-sentence patterns for common commands. A match runs the tool
+   immediately - no language model is involved, so these answer in a fraction of a second. A pattern
+   must match the *entire* sentence, so "How are you today?", "Explain calculus" or "Who wrote Hamlet?"
+   are never mistaken for commands.
+2. **Agent** (`agent.py`): everything else goes to the LLM, which is shown only the tools whose guard
+   matches the request (small models over-use tools). If a request cannot be answered without real data
+   (battery, volume...) and the model skips the tool, it is re-asked once.
+3. **Chat**: general questions are answered by the LLM and spoken as they are written.
 
-| Say | Action |
-|---|---|
-| "What time is it?" / "What's the date?" | Tells the time / date |
-| "Open notepad and calculator" | Opens apps (notepad, calculator, file explorer, browser/chrome, terminal/cmd) |
-| "What song is this?" | Suggests how to identify the song |
-| "Clear memory" / "Forget everything" | Clears the conversation history |
+Risky tools (`lock_computer`, `close_app`) never run on their own: the agent asks first and acts only
+after an explicit yes. An action waits 90 seconds, and any other request cancels it.
 
-Commands only trigger on whole phrases, so "How are you today?" or "Explain
-calculus" go to the AI instead of reading the date or opening Calculator.
+Tests I used while building it (kept out of the repo): 105 reflex phrases (67 must match, 38 must not),
+22 spoken wake-word cases in two voices, guard checks for look-alike words ("**photo**synthesis",
+"**ram**" in "program"), and an end-to-end timing run on 8 spoken requests.
 
 ## Security
 

@@ -272,9 +272,10 @@ def _is_memory_statement(text: str) -> bool:
     return re.search(r"remember|don'?t forget|note that|keep in mind|my name is|i am allergic|i'?m allergic", t) is not None
 
 
-_SYMPTOM_WORDS = re.compile(r"pain|ache|breath|fever|bleed|vomit|dizz|faint|swell|rash|numb|weak|symptom|cough|"
-                            r"headache|chest|suicid|hurt|droop|slur|speech|confus|seiz|unconscious|stiff|blood|"
-                            r"sick|ill\b|nause|tingl|vision", re.I)
+_SYMPTOM_WORDS = re.compile(r"\b(pains?|painful|ache|aching|aches|breath\w*|fever\w*|bleed\w*|vomit\w*|dizz\w*|faint\w*|swell\w*|"
+                            r"swollen|rash|numb|numbness|weak\w*|symptoms?|cough\w*|headaches?|chest|suicid\w*|hurts?|hurting|"
+                            r"droop\w*|slurr\w*|confus\w*|seizures?|unconscious|stiff neck|blood|sick|ill|nause\w*|"
+                            r"tingl\w*|blurr\w*|vision)\b", re.I)          # whole words: "painting" is not "pain"
 
 
 def _is_symptom_report(text: str) -> bool:
@@ -286,9 +287,10 @@ def _is_symptom_report(text: str) -> bool:
 
 
 # ── registry ──────────────────────────────────────────────────────────────────
-_DRUG_WORDS = (r"drug|medicine|medication|tablet|pill|capsule|dose|side effect|interact|prescri|"
-               r"take .* (with|and)|mg\b|warfarin|ibuprofen|aspirin|paracetamol|acetaminophen|metformin|"
-               r"statin|insulin|antibiotic|amoxicillin|omeprazole|sildenafil|lisinopril|sertraline")
+_DRUG_WORDS = (r"\b(drugs?|medicines?|medications?|tablets?|pills?|capsules?|doses?|dosage|side effects?|interactions?|"
+               r"prescri\w+|mg|warfarin|ibuprofen|aspirin|paracetamol|acetaminophen|metformin|statins?|insulin|"
+               r"antibiotics?|amoxicillin|omeprazole|sildenafil|lisinopril|sertraline|tramadol|nitroglycerin)\b|"
+               r"\btake\b.*\b(with|and)\b")
 
 
 def build_tools(launch_app, memory: FactMemory, host: str, vision_model: str) -> list[Tool]:
@@ -303,7 +305,7 @@ def build_tools(launch_app, memory: FactMemory, host: str, vision_model: str) ->
              force_when=r"what('?s| is) (the )?(time|date|day)|what time is it|what day is it|today'?s date"),
         Tool("calculator", "Calculate an arithmetic expression exactly, e.g. '1234*5678' or '0.15*240'.",
              obj({"expression": s}, ["expression"]), calculator,
-             applies_to=r"\d|percent|plus|minus|times|divided|multipl|square|calculat"),
+             applies_to=r"\d|\bpercent\b|\bplus\b|\bminus\b|\btimes\b|\bdivided\b|\bmultipl\w*|\bsquare\b|\bcalculat\w*|\bsum of\b"),
         Tool("open_app", "Open an application on the user's computer.",
              obj({"app": {"type": "string", "enum": ["notepad", "calculator", "file explorer", "browser", "terminal"]}}, ["app"]),
              lambda app: {"result": launch_app(app)},

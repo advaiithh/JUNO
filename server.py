@@ -560,8 +560,51 @@ def auto_languages():
     return ["en"] + [lang["code"] for lang in L.language_list() if lang["voice"] and lang["code"] != "en"]
 
 
+# Fast English speech-to-text with a confidence cascade. Measured on 74 spoken commands (two voices,
+# room noise): base.en matched small.en on accuracy (5.3% vs 5.3% word errors) at 3x the speed
+# (0.58 s vs 1.76 s). If base.en is unsure of a transcript, the larger model is run instead.
+FAST_STT_MODEL = os.getenv("JUNO_FAST_STT_MODEL", "base.en")      # set to "" to always use the main model
+FAST_STT_MIN_LOGPROB = float(os.getenv("JUNO_FAST_STT_MIN_LOGPROB", "-0.8"))
+_fast_stt = None
+
+
+def fast_stt_model():
+    global _fast_stt
+    if _fast_stt is None and FAST_STT_MODEL:
+        try:
+            _fast_stt = WhisperModel(FAST_STT_MODEL, device="cpu", compute_type="int8", cpu_threads=STT_THREADS)
+        except Exception as e:
+            print(f"[WARNING] fast speech model {FAST_STT_MODEL} unavailable ({e}); using {WHISPER_MODEL}")
+            _fast_stt = False
+    return _fast_stt or None
+
+
+def _transcribe_fast(audio):
+    """(text, lowest segment confidence) from the fast English model; ('', -9) if it heard nothing."""
+    model = fast_stt_model()
+    if model is None:
+        return "", -9.0
+    segments, _ = model.transcribe(audio, language="en", beam_size=5, vad_filter=True,
+                                   vad_parameters=dict(min_silence_duration_ms=500, threshold=0.5),
+                                   condition_on_previous_text=False, temperature=0.0, initial_prompt=STT_PROMPT_EN)
+    kept, worst = [], 0.0
+    for seg in segments:
+        if seg.compression_ratio > 2.4 or (seg.no_speech_prob > 0.6 and seg.avg_logprob < -1.0):
+            continue
+        kept.append(seg.text.strip())
+        worst = min(worst, seg.avg_logprob)
+    return " ".join(kept).strip(), (worst if kept else -9.0)
+
+
 def _run_stt(audio, language):
     """Transcribe already-decoded audio in a known language. Returns (text, model_name)."""
+    if language == "en" and FAST_STT_MODEL:
+        t = time.time()
+        text, confidence = _transcribe_fast(audio)
+        if text and confidence >= FAST_STT_MIN_LOGPROB:
+            print(f"[OK] Transcribed ({FAST_STT_MODEL}, en, {time.time() - t:.1f}s, confidence {confidence:.2f}): '{text[:60]}'")
+            return text, FAST_STT_MODEL
+        print(f"[INFO] {FAST_STT_MODEL} unsure (confidence {confidence:.2f}, '{text[:40]}'): using {WHISPER_MODEL}")
     model, model_name = stt_model_for(language)
     dedicated = model is not stt_model      # fine-tuned medium model (e.g. Malayalam)
     params = {
@@ -594,7 +637,7 @@ def _run_stt(audio, language):
 _stt_pool = ThreadPoolExecutor(max_workers=1)
 
 
-def transcribe_audio(audio_path, language="auto"):
+def transcribe_audio(audio_path, language="auto", audio=None):
     """
     Speech -> text with faster-whisper. Returns (text, error, language_code).
     language: a code from languages.py (e.g. "en", "ml", "hi") or "auto".
@@ -606,7 +649,8 @@ def transcribe_audio(audio_path, language="auto"):
         return None, "STT not available. Install faster_whisper.", None
 
     try:
-        audio = decode_audio_16k(audio_path)
+        if audio is None:
+            audio = decode_audio_16k(audio_path)
         if audio.size == 0:
             return None, "No audio found in recording", None
 
@@ -692,44 +736,358 @@ def synthesize_speech(text, language="en"):
 
 
 # ==================== AGENT ====================
-from agent import Agent
+from agent import Agent, AgentResult
 import tools as agent_tools
 import pc_tools
+import skills
+import replies
+from wake import WakeGate, strip_wake_phrase
+from fastapi.responses import StreamingResponse
 
 AGENT_ENABLED = os.getenv("JUNO_AGENT", "1") != "0"
 VISION_MODEL = os.getenv("JUNO_VISION_MODEL", "gemma3:4b")
 AGENT_SYSTEM_PROMPT = SYSTEM_PROMPT + (
     " You run on the user's Windows PC and can control it with tools: volume, brightness, music, "
-    "websites and web searches, reminders and timers, reading the screen or the clipboard, system "
-    "status, finding and opening files, opening apps, memory, the camera, medicines and symptoms. "
-    "Use a tool only when the request needs it; for general knowledge answer directly. When a tool "
-    "returns information, always tell the user what it found in plain words (for medicines and symptoms "
-    "this is general safety information, so share it), then suggest checking with a doctor or pharmacist."
+    "websites and web searches, reminders and timers, screenshots, notes, weather, Wikipedia, reading the "
+    "screen or the clipboard, system status, finding and opening files, opening and closing apps, memory, "
+    "the camera, medicines and symptoms. Use a tool only when the request needs it; for general knowledge "
+    "answer directly. When a tool returns information, tell the user what it found in plain words (for "
+    "medicines and symptoms this is general safety information, so share it), then suggest checking with a "
+    "doctor or pharmacist."
 )
 fact_memory = agent_tools.FactMemory(BASE_DIR / "memory_facts.json")
 reminders = pc_tools.Reminders(BASE_DIR / "reminders.json")
 file_finder = pc_tools.FileFinder()
-juno_agent = Agent(agent_tools.build_tools(launch_application, fact_memory, OLLAMA_HOST, VISION_MODEL)
-                   + pc_tools.build_pc_tools(reminders, file_finder, OLLAMA_HOST, VISION_MODEL),
-                   model=OLLAMA_MODEL, host=OLLAMA_HOST, system_prompt=AGENT_SYSTEM_PROMPT,
+_all_tools = (agent_tools.build_tools(launch_application, fact_memory, OLLAMA_HOST, VISION_MODEL)
+              + pc_tools.build_pc_tools(reminders, file_finder, OLLAMA_HOST, VISION_MODEL, memory=fact_memory))
+replies.apply(_all_tools)                       # spoken replies, icons and confirmation questions
+juno_agent = Agent(_all_tools, model=OLLAMA_MODEL, host=OLLAMA_HOST, system_prompt=AGENT_SYSTEM_PROMPT,
                    options=LLM_OPTIONS, keep_alive=LLM_KEEP_ALIVE)
+wake_gate = WakeGate("tiny.en", threads=max(1, STT_THREADS // 2))
+
+# ── keep the GPU awake between questions ──────────────────────────────────────
+# Measured: after ~15 s without a request the laptop GPU powers down, and the next request pays
+# 1.8-2.8 s of prompt-processing time (0.02 s when warm). A tiny request every few seconds avoids
+# it (8 s or faster: 0.16 s total). Pinging stops after KEEP_WARM_WINDOW of inactivity so the GPU
+# can sleep. JUNO_KEEP_WARM_SECONDS=0 turns this off.
+KEEP_WARM_SECONDS = float(os.getenv("JUNO_KEEP_WARM_SECONDS", "7"))
+KEEP_WARM_WINDOW = float(os.getenv("JUNO_KEEP_WARM_WINDOW", "900"))
+_last_activity = time.time()
+_ping_http = requests.Session()
+_keep_warm_started = False
+
+
+def touch_activity():
+    global _last_activity
+    _last_activity = time.time()
+
+
+def warm_ping():
+    """A one-token request: wakes / keeps awake the GPU and the model."""
+    try:
+        _ping_http.post(OLLAMA_URL, timeout=20, json={
+            "model": OLLAMA_MODEL, "stream": False, "keep_alive": LLM_KEEP_ALIVE,
+            "messages": [{"role": "user", "content": "hi"}], "options": {**LLM_OPTIONS, "num_predict": 1}})
+    except requests.RequestException:
+        pass
+
+
+def start_keep_warm():
+    global _keep_warm_started
+    if _keep_warm_started or KEEP_WARM_SECONDS <= 0:
+        return
+    _keep_warm_started = True
+
+    def loop():
+        while True:
+            time.sleep(KEEP_WARM_SECONDS)
+            if time.time() - _last_activity < KEEP_WARM_WINDOW:
+                warm_ping()
+    threading.Thread(target=loop, daemon=True, name="juno-keep-warm").start()
+
+_YES = re.compile(r"^(?:yes|yeah|yep|yup|sure|ok|okay|do it|go ahead|confirm|proceed|please do|affirmative|absolutely|of course)\b", re.I)
+_NO = re.compile(r"^(?:no|nope|nah|cancel|stop|don't|do not|never ?mind|abort|negative|not now)\b", re.I)
+
+
+def confirm_verdict(text):
+    """True / False when the user answers a confirmation question, None for anything else."""
+    t = text.strip().lower().replace("’", "'")
+    if _YES.match(t):
+        return True
+    if _NO.match(t):
+        return False
+    return None
+
+
+def _error_events(message):
+    yield {"type": "text", "delta": message}
+    return AgentResult(reply=message, route="error")
+
+
+def route_events(user_text, language="en"):
+    """One request as an event stream: a pending confirmation, else reflex skills (no LLM), else the
+    LLM agent (English) or plain streamed chat (other languages). Returns the AgentResult."""
+    touch_activity()
+    if juno_agent.pending:
+        if not juno_agent.pending_expired():
+            verdict = confirm_verdict(user_text)
+            if verdict is not None:
+                return (yield from juno_agent.resolve_pending(verdict))
+        juno_agent.pending = None               # any other request cancels the waiting action
+    history = conversation_history[-MAX_HISTORY:]
+    use_agent = AGENT_ENABLED and language == "en"
+    try:
+        if use_agent:
+            calls = skills.route(user_text)
+            if calls is not None:
+                return (yield from juno_agent.stream(user_text, calls=calls))
+            commands = extract_all_commands(user_text)
+            if commands:                         # music / clear memory / "talk to me"
+                yield {"type": "route", "route": "reflex"}
+                reply = handle_all_commands(commands, user_text)
+                yield {"type": "tool_end", "tool": "quick_command", "arguments": {}, "result": {"handled": len(commands)},
+                       "ms": 0, "blocked": False, "pending": False, "icon": "⚡"}
+                yield {"type": "text", "delta": reply}
+                return AgentResult(reply=reply, route="reflex")
+            facts = fact_memory.all_facts()
+            extra = ("Facts the user asked you to remember: " + " ".join(facts[-10:])) if facts else ""
+            return (yield from juno_agent.stream(user_text, history=history, extra_system=extra))
+        extra, tokens = "", 80
+        if language != "en" and language in L.LANGUAGES:
+            name, native, _ = L.LANGUAGES[language]
+            extra = (f"The user is speaking {name}. Reply ONLY in {name} ({native}), written in {name} script.")
+            tokens = 150
+        return (yield from juno_agent.stream(user_text, history=history, extra_system=extra,
+                                             use_tools=False, tokens=tokens))
+    except requests.RequestException as e:
+        print(f"[AGENT] language model unreachable: {e}")
+        return (yield from _error_events("Sorry, my language model isn't responding. Is Ollama running?"))
+
+
+# ── speaking while the answer is still being written ──────────────────────────
+_BOUNDARY = re.compile(r"[.!?।]+[\"')\]]*\s+|\n+")
+_ABBREV = {"mr", "mrs", "ms", "dr", "vs", "etc", "eg", "ie", "st", "prof", "no", "approx"}
+_MARKDOWN = re.compile(r"[*_`#>~|]+")
+_EMOJI = re.compile("[\U0001F000-\U0001FFFF☀-➿️]")
+
+
+class _SentenceChunker:
+    """Cuts streamed text into speakable sentences (never inside '3.5' or 'Dr. Smith')."""
+
+    def __init__(self, min_len=14):
+        self.buf, self.min_len, self.spoke = "", min_len, False
+
+    def feed(self, delta):
+        self.buf += delta
+        out, pos = [], 0
+        if not self.spoke and len(self.buf) >= 45:
+            # The first spoken chunk may end at a comma: starting to talk sooner matters more
+            # than a perfect sentence break (a 25-word first sentence takes >1 s to write).
+            m = re.search(r"[,;:—]\s+", self.buf[30:])
+            if m and not _BOUNDARY.search(self.buf[:30 + m.end()]):
+                cut = 30 + m.end()
+                out.append(self.buf[:cut].strip())
+                pos = cut
+                self.spoke = True
+        for m in _BOUNDARY.finditer(self.buf, pos):
+            piece = self.buf[pos:m.end()].strip()
+            words = piece.split()
+            last = re.sub(r"[^\w.]", "", words[-1]).rstrip(".").lower() if words else ""
+            if len(piece) < self.min_len or last in _ABBREV:
+                continue
+            out.append(piece)
+            pos = m.end()
+            self.spoke = True
+        self.buf = self.buf[pos:]
+        return out
+
+    def flush(self):
+        s, self.buf = self.buf.strip(), ""
+        return [s] if s else []
+
+
+def _speakable(s):
+    return re.sub(r"\s+", " ", _EMOJI.sub("", _MARKDOWN.sub("", s))).strip()
+
+
+def speak_pipeline(events, language, t0, user_text="", tts=True):
+    """Wrap an event stream: every finished sentence is spoken (Piper) and announced with an
+    {"type": "audio"} event, so the browser can start playing the first sentence while the model is
+    still writing the rest. Ends with a {"type": "done"} event holding the timings and the trace."""
+    chunker, idx, first_text, first_audio = _SentenceChunker(), 0, None, None
+    route, steps, result, tts_failed = "chat", [], None, False
+
+    def say(sentence):
+        nonlocal idx, first_audio, tts_failed
+        sentence = _speakable(sentence)
+        if not (tts and TTS_AVAILABLE) or not sentence or not re.search(r"\w", sentence):
+            return
+        name, err = synthesize_speech(sentence, language if route == "chat" and language != "en" else "en")
+        if name:
+            if first_audio is None:
+                first_audio = round(time.time() - t0, 2)
+            yield {"type": "audio", "name": name, "text": sentence, "index": idx}
+            idx += 1
+        elif err and not tts_failed:
+            tts_failed = True
+            yield {"type": "tts_error", "error": err}
+
+    while True:
+        try:
+            ev = next(events)
+        except StopIteration as stop:
+            result = stop.value
+            break
+        if ev["type"] == "route":
+            route = ev["route"]
+        elif ev["type"] == "tool_end":
+            steps.append({k: ev.get(k) for k in ("tool", "arguments", "result", "ms", "blocked", "pending", "icon")})
+        elif ev["type"] == "text":
+            if first_text is None:
+                first_text = round(time.time() - t0, 2)
+            yield ev
+            for sentence in chunker.feed(ev["delta"]):
+                yield from say(sentence)
+            continue
+        yield ev
+    for sentence in chunker.flush():
+        yield from say(sentence)
+    reply = (result.reply if result else "").strip()
+    if user_text and route in ("agent", "chat") and reply:
+        remember_turn(user_text, reply)
+    total = round(time.time() - t0, 2)
+    print(f"[TIME] route={route} first-text {first_text}s first-audio {first_audio}s total {total}s "
+          f"llm-calls {result.llm_calls if result else 0} tools {[s['tool'] for s in steps]}")
+    yield {"type": "done", "reply": reply, "route": route, "steps": steps,
+           "llm_calls": result.llm_calls if result else 0,
+           "timings": {"first_text": first_text, "first_audio": first_audio, "total": total}}
+
+
+def converse(user_text, language="en", t0=None, tts=True):
+    t0 = t0 or time.time()
+    return speak_pipeline(route_events(user_text, language), language, t0, user_text=user_text, tts=tts)
+
+
+def _ndjson(events):
+    """Stream events to the browser, one JSON object per line."""
+    def lines():
+        try:
+            for ev in events:
+                yield json.dumps(ev, ensure_ascii=False, default=str) + "\n"
+        except Exception as e:
+            print(f"[STREAM] error: {e}")
+            yield json.dumps({"type": "error", "error": str(e)}) + "\n"
+        finally:
+            events.close()                     # a closed connection also stops the model
+    return StreamingResponse(lines(), media_type="application/x-ndjson",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
 def answer(user_text, language):
-    """Reply to the user: the tool-using agent for English, plain chat for other languages
-    (small models pick tools unreliably in Malayalam/Hindi). Returns (reply, agent_steps)."""
-    history = conversation_history[-MAX_HISTORY:]
-    if AGENT_ENABLED and language == "en":
-        facts = fact_memory.all_facts()
-        extra = ("Facts the user asked you to remember: " + " ".join(facts[-10:])) if facts else ""
+    """Blocking reply for the older /chat and /voice_chat endpoints. Returns (reply, agent_steps)."""
+    parts, steps, result, gen = [], [], None, route_events(user_text, language)
+    while True:
         try:
-            result = juno_agent.run(user_text, history=history, extra_system=extra)
-            print(f"[AGENT] {result.llm_calls} LLM call(s), tools: "
-                  f"{[s['tool'] + (' (blocked)' if s['blocked'] else '') for s in result.trace()] or 'none'}")
-            return result.reply or "Sorry, I couldn't work that out.", result.trace()
-        except Exception as e:
-            print(f"[AGENT] failed ({e}); falling back to plain chat")
-    return call_llm(user_text, language=language, history=history), []
+            ev = next(gen)
+        except StopIteration as stop:
+            result = stop.value
+            break
+        if ev["type"] == "text":
+            parts.append(ev["delta"])
+        elif ev["type"] == "tool_end":
+            steps.append({k: ev.get(k) for k in ("tool", "arguments", "result", "ms", "blocked", "pending", "icon")})
+    reply = "".join(parts).strip() or (result.reply if result else "")
+    return reply or "Sorry, I couldn't work that out.", steps
+
+
+@app.post("/chat_stream")
+async def chat_stream(request: dict, session=Depends(require_session)):
+    """Typed message -> streamed events (route, tool_start/end, text, audio, done)."""
+    text = (request.get("message") or "").strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="No message provided")
+    language = request.get("language") if request.get("language") in L.LANGUAGES else "en"
+    return _ndjson(converse(text, language, tts=bool(request.get("speak", True))))
+
+
+@app.post("/voice_stream")
+async def voice_stream(file: UploadFile = File(...), language: str = Form("auto"), wake: bool = Form(False),
+                       speak: bool = Form(True), session=Depends(require_session)):
+    """Spoken request -> streamed events. With wake=true (hands-free mode) the utterance is first
+    checked for 'Hey JUNO' by a tiny model; anything else is dropped without being processed."""
+    if not STT_AVAILABLE:
+        raise HTTPException(status_code=503, detail="Speech-to-text not available")
+    content = await file.read()
+    if not wake:
+        touch_activity()
+
+    def events():
+        t0 = time.time()
+        path = _save_upload(content)
+        try:
+            audio = decode_audio_16k(path)
+            if audio.size < 3200:
+                yield {"type": "error", "error": "Recording too short"}
+                return
+            command_from_gate = None
+            if wake:
+                matched, command, heard = wake_gate.check(audio)
+                if not matched:
+                    yield {"type": "ignored", "heard": heard, "ms": int((time.time() - t0) * 1000)}
+                    return
+                touch_activity()
+                threading.Thread(target=warm_ping, daemon=True).start()     # wake the GPU while we transcribe
+                command_from_gate = command
+                if not command.strip():                      # only "Hey JUNO"
+                    yield {"type": "wake", "heard": heard}
+                    name, _ = synthesize_speech("Yes?", "en") if speak else (None, None)
+                    if name:
+                        yield {"type": "audio", "name": name, "text": "Yes?", "index": 0}
+                    yield {"type": "done", "reply": "Yes?", "route": "wake", "steps": [], "llm_calls": 0,
+                           "timings": {"first_text": None, "first_audio": round(time.time() - t0, 2),
+                                       "total": round(time.time() - t0, 2)}}
+                    return
+                yield {"type": "wake", "heard": heard}
+            try:
+                shutil.copyfile(path, AUDIO_DIR / "last_recording.wav")      # for diagnosing misheard speech
+            except OSError:
+                pass
+            if wake and command_from_gate and skills.route(command_from_gate) is not None:
+                text, lang = command_from_gate, "en"           # a known command: tiny.en is accurate enough
+            else:
+                text, err, lang = transcribe_audio(path, language, audio=audio)
+                if err or not text:
+                    yield {"type": "error", "error": err or "No speech detected"}
+                    return
+                if wake:
+                    text = strip_wake_phrase(text) or command_from_gate
+        finally:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+        yield {"type": "transcript", "text": text, "language": lang,
+               "language_name": L.LANGUAGES[lang][1] if lang in L.LANGUAGES else lang,
+               "stt_s": round(time.time() - t0, 2)}
+        yield from converse(text, lang, t0, tts=speak)
+
+    return _ndjson(events())
+
+
+@app.post("/agent/confirm")
+async def agent_confirm(request: dict, session=Depends(require_session)):
+    """Approve or cancel the action the agent is waiting on (the UI's Allow / Deny buttons)."""
+    return _ndjson(speak_pipeline(juno_agent.resolve_pending(bool(request.get("approve"))), "en", time.time(),
+                                  tts=bool(request.get("speak", True))))
+
+
+@app.get("/agent/tools")
+def agent_tools_list(session=Depends(require_session)):
+    """The tools the agent can use, for the UI."""
+    return {"model": OLLAMA_MODEL, "vision_model": VISION_MODEL,
+            "tools": [{"name": t.name, "description": t.description, "icon": t.icon,
+                       "side_effect": t.side_effect, "confirms": t.confirm is not None}
+                      for t in juno_agent.tools.values()]}
 
 
 # ==================== AUTHENTICATION ENDPOINTS ====================
@@ -1148,6 +1506,8 @@ def warm_up():
     """Load the models a question needs so the first question is as fast as the rest.
     Called at startup by server.py and by juno_desktop.py."""
     print(f"[INFO] Warming up {OLLAMA_MODEL} and the speech models...")
+    touch_activity()
+    start_keep_warm()
     # same options as real questions -> Ollama never has to reload the model later;
     # this also caches the system prompt so later questions start faster
     try:
@@ -1167,6 +1527,9 @@ def warm_up():
             if len(auto_languages()) > 1:
                 language_detector().detect_language(warm)
             list(stt_model.transcribe(warm, language="en", beam_size=1, vad_filter=False)[0])
+            if fast_stt_model() is not None:
+                list(fast_stt_model().transcribe(warm, language="en", beam_size=1, vad_filter=False)[0])
+            wake_gate.warm()                   # the tiny model that listens for "Hey JUNO"
         print("[OK] Warm-up finished - JUNO is ready")
     except Exception as e:
         print(f"[WARNING] Model preload failed: {e}")

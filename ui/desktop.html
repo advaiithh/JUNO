@@ -6,239 +6,402 @@
 <title>JUNO</title>
 <style>
 :root{
-  --bg:#0c0c18;--glass:rgba(22,22,40,.92);--line:rgba(255,255,255,.08);--text:#ececf6;--muted:rgba(255,255,255,.45);
-  --a1:#667eea;--a2:#764ba2;--a3:#a78bfa;--ok:#4ade80;--warn:#fbbf24;--bad:#f87171;--level:0;
+  --bg:#070712;--panel:rgba(18,18,36,.72);--line:rgba(255,255,255,.08);--line2:rgba(255,255,255,.14);
+  --text:#eceefa;--muted:rgba(236,238,250,.5);--dim:rgba(236,238,250,.32);
+  --a1:#6c7bff;--a2:#9b6bff;--a3:#c4b5fd;--ok:#4ade80;--warn:#fbbf24;--bad:#fb7185;--cy:#22d3ee;
+  --acc:var(--a1);
 }
 *{margin:0;padding:0;box-sizing:border-box}
 html,body{height:100%;background:transparent;overflow:hidden}
-body{font-family:'Segoe UI',system-ui,sans-serif;color:var(--text);user-select:none}
-.shell{position:absolute;inset:6px;border-radius:22px;background:var(--glass);border:1px solid var(--line);
-  box-shadow:0 18px 50px rgba(0,0,0,.55);display:flex;flex-direction:column;overflow:hidden;
-  background-image:radial-gradient(ellipse at 50% -10%,rgba(102,126,234,.22),transparent 60%)}
-body.browser .shell{position:relative;inset:auto;max-width:400px;height:640px;margin:20px auto}
-body.browser{background:var(--bg)}
+body{font-family:'Segoe UI Variable','Segoe UI',system-ui,sans-serif;color:var(--text);user-select:none;-webkit-font-smoothing:antialiased}
+button{font-family:inherit}
 
-/* title bar (drag to move the window) */
-header{display:flex;align-items:center;justify-content:space-between;padding:12px 14px 6px;cursor:move}
-.brand{font-weight:700;letter-spacing:2px;font-size:14px;background:linear-gradient(135deg,var(--a3),#818cf8);
+/* ── shell ─────────────────────────────────────────────── */
+.shell{position:absolute;inset:6px;border-radius:26px;background:var(--bg);border:1px solid var(--line2);
+  box-shadow:0 24px 70px rgba(0,0,0,.65),0 0 0 1px rgba(108,123,255,.08);display:flex;flex-direction:column;overflow:hidden}
+body.browser{background:#03030a}
+body.browser .shell{position:relative;inset:auto;max-width:460px;height:min(calc(100vh - 28px),780px);margin:14px auto}
+.bg{position:absolute;inset:0;overflow:hidden;pointer-events:none}
+.bg i{position:absolute;border-radius:50%;filter:blur(70px);opacity:.5;transition:background 1.2s}
+.bg .b1{width:340px;height:340px;left:-90px;top:-90px;background:var(--acc);animation:drift1 16s ease-in-out infinite}
+.bg .b2{width:300px;height:300px;right:-110px;top:180px;background:#7c3aed;opacity:.32;animation:drift2 20s ease-in-out infinite}
+.bg .b3{width:280px;height:280px;left:20%;bottom:-140px;background:#0ea5e9;opacity:.22;animation:drift1 24s ease-in-out infinite reverse}
+@keyframes drift1{0%,100%{transform:translate(0,0)}50%{transform:translate(50px,40px)}}
+@keyframes drift2{0%,100%{transform:translate(0,0)}50%{transform:translate(-40px,60px)}}
+.grain{position:absolute;inset:0;pointer-events:none;opacity:.05;mix-blend-mode:overlay;
+  background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>")}
+.layer{position:relative;z-index:1;display:flex;flex-direction:column;height:100%;min-height:0}
+
+/* ── header ────────────────────────────────────────────── */
+header{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:13px 14px 4px;cursor:move}
+.brand{font-weight:800;letter-spacing:3px;font-size:15px;background:linear-gradient(135deg,#fff,var(--a3) 40%,var(--a1));
   -webkit-background-clip:text;background-clip:text;color:transparent}
-.brand small{font-weight:400;letter-spacing:.5px;color:var(--muted);-webkit-text-fill-color:var(--muted);margin-left:6px;font-size:11px}
-.win-btns{display:flex;gap:6px}
-.win-btns button{width:28px;height:28px;border-radius:9px;border:1px solid var(--line);background:rgba(255,255,255,.04);
-  color:var(--muted);cursor:pointer;font-size:13px}
-.win-btns button:hover{color:var(--text);background:rgba(255,255,255,.1)}
-.win-btns button.on{color:var(--a3);border-color:rgba(167,139,250,.5)}
-body.browser .win-btns{display:none}
+.brand small{display:block;font-weight:500;letter-spacing:1.4px;font-size:8.5px;color:var(--muted);-webkit-text-fill-color:var(--muted);margin-top:-1px}
+.pills{display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:flex-end;cursor:default}
+.pill{font-size:10.5px;padding:4px 9px;border-radius:20px;background:rgba(255,255,255,.06);border:1px solid var(--line);color:var(--muted);
+  display:flex;align-items:center;gap:5px;white-space:nowrap;transition:all .3s}
+.pill .dot{width:6px;height:6px;border-radius:50%;background:var(--dim)}
+.pill.on{color:#bbf7d0;border-color:rgba(74,222,128,.35);background:rgba(74,222,128,.08)}
+.pill.on .dot{background:var(--ok);box-shadow:0 0 8px var(--ok);animation:pulse 1.6s infinite}
+.pill.fast{color:#bbf7d0}.pill.mid{color:#fde68a}.pill.slow{color:#fdba74}
+.hbtn{width:28px;height:28px;border-radius:10px;border:1px solid var(--line);background:rgba(255,255,255,.04);color:var(--muted);cursor:pointer;font-size:12.5px;transition:all .2s}
+.hbtn:hover{color:var(--text);background:rgba(255,255,255,.12);transform:translateY(-1px)}
+.hbtn.on{color:var(--a3);border-color:rgba(196,181,253,.5);background:rgba(155,107,255,.14)}
+body.browser .winonly{display:none}
+@keyframes pulse{50%{opacity:.35}}
 
-/* the orb */
-.orb-wrap{display:flex;justify-content:center;padding:8px 0 4px}
-.orb{width:132px;height:132px;border-radius:50%;cursor:pointer;position:relative;transition:transform .12s ease-out;
-  transform:scale(calc(1 + var(--level) * .22))}
-.orb::before{content:"";position:absolute;inset:-14px;border-radius:50%;filter:blur(18px);opacity:.55;
-  background:radial-gradient(circle,var(--a1),transparent 70%)}
-.orb .core{position:absolute;inset:0;border-radius:50%;overflow:hidden;
-  background:radial-gradient(circle at 35% 30%,#c4b5fd 0%,#8b5cf6 30%,#4f46e5 60%,#1e1b4b 100%);
-  box-shadow:inset -10px -14px 30px rgba(0,0,0,.45),inset 8px 10px 24px rgba(255,255,255,.18)}
-.orb .core::after{content:"";position:absolute;inset:-30%;border-radius:45%;opacity:.35;
-  background:conic-gradient(from 0deg,transparent,rgba(255,255,255,.6),transparent 40%,rgba(167,139,250,.8),transparent 70%)}
-.orb.idle{animation:breathe 4s ease-in-out infinite}
-.orb.listening::before{background:radial-gradient(circle,#ef4444,transparent 70%);opacity:.7}
-.orb.listening .core{background:radial-gradient(circle at 35% 30%,#fecaca 0%,#f472b6 30%,#a21caf 65%,#2e1065 100%)}
-.orb.thinking .core::after{animation:spin 1.1s linear infinite;opacity:.6}
-.orb.speaking::before{background:radial-gradient(circle,#22d3ee,transparent 70%);opacity:.75}
-.orb.speaking .core{background:radial-gradient(circle at 35% 30%,#cffafe 0%,#22d3ee 30%,#4f46e5 65%,#1e1b4b 100%)}
-@keyframes breathe{0%,100%{transform:scale(1)}50%{transform:scale(1.04)}}
+/* ── orb stage ─────────────────────────────────────────── */
+.stage{position:relative;height:218px;flex:none;display:flex;flex-direction:column;align-items:center;justify-content:flex-start}
+#orb{width:100%;height:178px;cursor:pointer;display:block}
+#stateLabel{font-size:12.5px;font-weight:600;letter-spacing:.6px;margin-top:-6px;color:var(--text);text-shadow:0 0 18px var(--acc);transition:color .4s}
+#heard{font-size:11.5px;color:var(--muted);min-height:16px;margin-top:3px;max-width:88%;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#heard.final{color:var(--text)}
+
+/* ── agent activity ────────────────────────────────────── */
+.activity{margin:0 14px 6px;padding:9px 10px;border-radius:16px;background:var(--panel);border:1px solid var(--line);
+  backdrop-filter:blur(14px);max-height:128px;overflow-y:auto;flex:none;animation:rise .28s ease-out}
+.activity::-webkit-scrollbar{width:4px}.activity::-webkit-scrollbar-thumb{background:rgba(255,255,255,.14);border-radius:2px}
+.route{display:flex;align-items:center;gap:7px;font-size:10px;letter-spacing:.9px;text-transform:uppercase;color:var(--muted);margin-bottom:6px}
+.route b{padding:2px 8px;border-radius:9px;font-weight:700;letter-spacing:.6px;color:#fff}
+.route b.reflex{background:linear-gradient(135deg,#f59e0b,#ef4444)}
+.route b.agent{background:linear-gradient(135deg,#6366f1,#a855f7)}
+.route b.chat{background:linear-gradient(135deg,#0ea5e9,#22d3ee)}
+.route b.confirm{background:linear-gradient(135deg,#eab308,#f97316)}
+.step{display:flex;align-items:center;gap:8px;padding:5px 7px;border-radius:10px;background:rgba(255,255,255,.04);margin-top:4px;font-size:11.5px;animation:rise .25s ease-out}
+.step .ic{font-size:14px;width:20px;text-align:center}
+.step .nm{font-weight:600;color:var(--a3);white-space:nowrap}
+.step .ar{color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0}
+.step .st{font-size:10.5px;color:var(--muted);white-space:nowrap}
+.step.run .st::before{content:"";display:inline-block;width:9px;height:9px;border:2px solid var(--a3);border-top-color:transparent;border-radius:50%;animation:spin .7s linear infinite;margin-right:5px;vertical-align:-1px}
+.step.ok .st{color:#86efac}.step.blocked{opacity:.55}.step.blocked .nm{text-decoration:line-through}
+.step.wait{border:1px solid rgba(250,204,21,.4)}.step.wait .st{color:#fde047}
 @keyframes spin{to{transform:rotate(360deg)}}
+@keyframes rise{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
 
-#status{text-align:center;font-size:12.5px;color:var(--muted);min-height:18px;padding:4px 16px 8px}
-#status.err{color:var(--bad)}
+/* ── conversation ──────────────────────────────────────── */
+#feed{flex:1;min-height:60px;overflow-y:auto;padding:4px 14px 8px;display:flex;flex-direction:column;gap:8px;user-select:text;scroll-behavior:smooth}
+#feed::-webkit-scrollbar{width:4px}#feed::-webkit-scrollbar-thumb{background:rgba(255,255,255,.12);border-radius:2px}
+.msg{max-width:90%;padding:9px 13px;border-radius:16px;font-size:13.5px;line-height:1.5;word-wrap:break-word;animation:rise .25s ease-out}
+.msg.user{align-self:flex-end;background:linear-gradient(135deg,rgba(108,123,255,.38),rgba(155,107,255,.34));border-bottom-right-radius:5px}
+.msg.juno{align-self:flex-start;background:var(--panel);border:1px solid var(--line);border-bottom-left-radius:5px;backdrop-filter:blur(10px)}
+.msg.juno .w{animation:fadein .35s ease-out}
+.msg.alert{align-self:stretch;max-width:100%;background:rgba(251,191,36,.12);border:1px solid rgba(251,191,36,.4);color:#fde68a}
+.msg .meta{display:flex;gap:8px;margin-top:6px;font-size:10px;color:var(--dim)}
+.msg.cut{opacity:.65}
+@keyframes fadein{from{opacity:0;filter:blur(3px)}to{opacity:1;filter:none}}
+.empty{margin:auto;text-align:center;color:var(--muted);font-size:12.5px;line-height:1.9;padding:0 10px}
+.empty b{color:var(--a3);font-weight:600}
 
-/* conversation */
-#feed{flex:1;overflow-y:auto;padding:4px 14px 8px;display:flex;flex-direction:column;gap:8px;user-select:text}
-#feed::-webkit-scrollbar{width:5px}#feed::-webkit-scrollbar-thumb{background:rgba(255,255,255,.12);border-radius:3px}
-.msg{max-width:88%;padding:9px 12px;border-radius:14px;font-size:13.5px;line-height:1.45;word-wrap:break-word;animation:pop .2s ease-out}
-.msg.user{align-self:flex-end;background:linear-gradient(135deg,rgba(102,126,234,.35),rgba(118,75,162,.35));border-bottom-right-radius:4px}
-.msg.juno{align-self:flex-start;background:rgba(255,255,255,.06);border:1px solid var(--line);border-bottom-left-radius:4px}
-.msg.alert{align-self:stretch;max-width:100%;background:rgba(251,191,36,.12);border:1px solid rgba(251,191,36,.4)}
-.chips{display:flex;flex-wrap:wrap;gap:4px;margin-top:6px}
-.chip{font-size:10.5px;padding:2px 8px;border-radius:10px;background:rgba(167,139,250,.15);color:#c4b5fd}
-.chip.blocked{background:rgba(255,255,255,.05);color:var(--muted);text-decoration:line-through}
-.meta{display:block;font-size:10px;color:var(--muted);margin-top:4px}
-@keyframes pop{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
-.empty{margin:auto;text-align:center;color:var(--muted);font-size:12.5px;line-height:1.7}
-.empty b{color:#c4b5fd;font-weight:500}
+/* ── confirm card ──────────────────────────────────────── */
+.confirm{margin:0 14px 8px;padding:12px 13px;border-radius:16px;background:linear-gradient(135deg,rgba(234,179,8,.16),rgba(249,115,22,.12));
+  border:1px solid rgba(250,204,21,.5);animation:rise .25s ease-out,glow 1.8s ease-in-out infinite;flex:none}
+.confirm .q{font-size:13px;font-weight:600;margin-bottom:9px;display:flex;gap:8px;align-items:center}
+.confirm .btns{display:flex;gap:8px}
+.confirm button{flex:1;border:none;border-radius:11px;padding:9px;font-size:12.5px;font-weight:700;cursor:pointer;color:#fff;transition:transform .15s,filter .15s}
+.confirm button:hover{transform:translateY(-1px);filter:brightness(1.12)}
+.confirm .allow{background:linear-gradient(135deg,#16a34a,#22c55e)}.confirm .deny{background:rgba(255,255,255,.1)}
+.confirm .hint{margin-top:7px;font-size:10.5px;color:var(--muted);text-align:center}
+@keyframes glow{50%{box-shadow:0 0 24px rgba(250,204,21,.28)}}
 
-/* input */
-.input-row{display:flex;gap:8px;padding:8px 12px 6px;border-top:1px solid var(--line)}
-.input-row input{flex:1;background:rgba(0,0,0,.25);border:1px solid var(--line);border-radius:12px;color:var(--text);
-  padding:9px 12px;font-size:13.5px;outline:none;user-select:text}
-.input-row input:focus{border-color:rgba(167,139,250,.5)}
-.input-row button{width:38px;border:none;border-radius:12px;cursor:pointer;color:#fff;font-size:15px;
-  background:linear-gradient(135deg,var(--a1),var(--a2))}
-.foot{display:flex;justify-content:space-between;align-items:center;padding:2px 14px 10px;font-size:11px;color:var(--muted)}
-.foot select{background:transparent;border:none;color:var(--muted);font-size:11px;outline:none;cursor:pointer;max-width:190px}
-.foot select option{color:#111}
-kbd{font-family:inherit;border:1px solid var(--line);border-radius:5px;padding:0 5px;font-size:10.5px}
+/* ── quick actions + input ─────────────────────────────── */
+.quick{display:flex;gap:6px;padding:2px 14px 7px;overflow-x:auto;flex:none;scrollbar-width:none}
+.quick::-webkit-scrollbar{display:none}
+.chip{flex:none;font-size:11.5px;padding:6px 11px;border-radius:16px;background:rgba(255,255,255,.06);border:1px solid var(--line);color:var(--text);cursor:pointer;transition:all .2s;white-space:nowrap}
+.chip:hover{background:rgba(155,107,255,.2);border-color:rgba(196,181,253,.45);transform:translateY(-1px)}
+.input-row{display:flex;gap:8px;padding:2px 12px 10px;flex:none}
+.input-row input{flex:1;background:rgba(0,0,0,.35);border:1px solid var(--line);border-radius:14px;color:var(--text);padding:10px 14px;font-size:13.5px;outline:none;user-select:text;transition:border .2s,box-shadow .2s}
+.input-row input:focus{border-color:rgba(196,181,253,.55);box-shadow:0 0 0 3px rgba(155,107,255,.14)}
+.input-row input::placeholder{color:var(--dim)}
+.rbtn{width:40px;border:none;border-radius:14px;cursor:pointer;color:#fff;font-size:16px;background:linear-gradient(135deg,var(--a1),var(--a2));transition:transform .15s,box-shadow .2s;flex:none}
+.rbtn:hover{transform:translateY(-1px);box-shadow:0 6px 18px rgba(108,123,255,.4)}
+.rbtn.mic.rec{background:linear-gradient(135deg,#ef4444,#ec4899);animation:pulse 1s infinite}
+.rbtn.ghost{background:rgba(255,255,255,.08)}
+kbd{font-family:inherit;border:1px solid var(--line2);border-radius:5px;padding:0 5px;font-size:10px}
+
+/* ── settings drawer ───────────────────────────────────── */
+.drawer{position:absolute;left:0;right:0;bottom:0;z-index:5;background:rgba(12,12,26,.96);backdrop-filter:blur(22px);border-top:1px solid var(--line2);
+  border-radius:22px 22px 0 0;padding:16px 18px 20px;transform:translateY(105%);transition:transform .32s cubic-bezier(.2,.9,.3,1);max-height:78%;overflow-y:auto}
+.drawer.open{transform:none}
+.drawer h3{font-size:13px;letter-spacing:1.2px;text-transform:uppercase;color:var(--muted);margin-bottom:10px;display:flex;justify-content:space-between;align-items:center}
+.drawer h3 button{background:none;border:none;color:var(--muted);font-size:16px;cursor:pointer}
+.row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 0;border-bottom:1px solid var(--line);font-size:13px}
+.row small{display:block;color:var(--dim);font-size:10.5px;margin-top:2px;font-weight:400}
+.sw{position:relative;width:40px;height:22px;border-radius:12px;background:rgba(255,255,255,.14);cursor:pointer;transition:background .25s;flex:none;border:none}
+.sw::after{content:"";position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:#fff;transition:transform .25s}
+.sw.on{background:linear-gradient(135deg,var(--a1),var(--a2))}.sw.on::after{transform:translateX(18px)}
+select{background:rgba(0,0,0,.4);border:1px solid var(--line2);color:var(--text);border-radius:10px;padding:6px 8px;font-size:12px;outline:none;max-width:170px}
+select option{color:#111}
+.toolgrid{display:flex;flex-wrap:wrap;gap:5px;margin-top:8px}
+.toolgrid span{font-size:10.5px;padding:3px 8px;border-radius:10px;background:rgba(255,255,255,.06);border:1px solid var(--line);color:var(--muted)}
+.toolgrid span.risky{border-color:rgba(250,204,21,.45);color:#fde68a}
+
+#toast{position:absolute;left:50%;top:62px;transform:translate(-50%,-12px);z-index:9;background:rgba(20,20,40,.96);border:1px solid var(--line2);border-radius:14px;
+  padding:9px 15px;font-size:12px;opacity:0;pointer-events:none;transition:all .3s;max-width:86%;text-align:center}
+#toast.show{opacity:1;transform:translate(-50%,0)}
+#toast.err{border-color:rgba(251,113,133,.55);color:#fecdd3}
+.hidden{display:none!important}
 </style>
 </head>
 <body>
-<div class="shell">
-  <header class="pywebview-drag-region">
-    <span class="brand">JUNO<small>your desktop agent</small></span>
-    <div class="win-btns">
-      <button id="pinBtn" class="on" title="Always on top" onclick="togglePin()">📌</button>
-      <button title="Hide - press Ctrl+Alt+J or use the tray icon to bring me back" onclick="hideWin()">—</button>
+<div class="shell" id="shell">
+  <div class="bg"><i class="b1"></i><i class="b2"></i><i class="b3"></i></div><div class="grain"></div>
+  <div class="layer">
+    <header class="pywebview-drag-region">
+      <div class="brand">JUNO<small>AGENTIC DESKTOP ASSISTANT</small></div>
+      <div class="pills">
+        <span class="pill" id="hfPill" title="Hands-free: say 'Hey JUNO'"><span class="dot"></span><span id="hfText">Hands-free off</span></span>
+        <span class="pill" id="hud" title="Time from end of your question to the first spoken word">⚡ —</span>
+        <button class="hbtn" id="gearBtn" title="Settings" onclick="toggleDrawer()">⚙</button>
+        <button class="hbtn winonly on" id="pinBtn" title="Always on top" onclick="togglePin()">📌</button>
+        <button class="hbtn winonly" title="Hide to tray (Ctrl+Alt+J to bring back)" onclick="hideWin()">—</button>
+      </div>
+    </header>
+
+    <div class="stage">
+      <canvas id="orb" onclick="orbTap()"></canvas>
+      <div id="stateLabel">Ready</div>
+      <div id="heard"></div>
     </div>
-  </header>
 
-  <div class="orb-wrap"><div id="orb" class="orb idle" onclick="toggleMic()" title="Tap to talk"><div class="core"></div></div></div>
-  <div id="status">Tap the orb or press <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>J</kbd></div>
+    <div class="activity hidden" id="activity"></div>
 
-  <div id="feed">
-    <div class="empty" id="empty">Try: <b>“Turn the volume down to 30”</b><br><b>“Remind me in 10 minutes to stretch”</b><br>
-      <b>“What's on my screen?”</b> · <b>“Search YouTube for lofi”</b><br><b>“How much battery do I have?”</b></div>
+    <div id="feed">
+      <div class="empty" id="empty">Say <b>“Hey JUNO”</b> (hands-free) or press <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>J</kbd><br>
+        <b>“Turn the volume down to 30”</b> · <b>“What's on my screen?”</b><br>
+        <b>“Remind me in 10 minutes to stretch”</b> · <b>“Lock the computer”</b></div>
+    </div>
+
+    <div class="confirm hidden" id="confirm">
+      <div class="q"><span id="confIcon">⚠️</span><span id="confQ">Are you sure?</span></div>
+      <div class="btns"><button class="allow" onclick="answerConfirm(true)">✓ Allow</button><button class="deny" onclick="answerConfirm(false)">✕ Deny</button></div>
+      <div class="hint">or just say “yes” / “no”</div>
+    </div>
+
+    <div class="quick" id="quick"></div>
+    <div class="input-row">
+      <input id="textIn" placeholder="Type a message or command…" autocomplete="off" onkeydown="if(event.key==='Enter')sendText()">
+      <button class="rbtn mic" id="micBtn" onclick="orbTap()" title="Talk (Ctrl+Alt+J)">🎤</button>
+      <button class="rbtn ghost" onclick="sendText()" title="Send">➤</button>
+    </div>
   </div>
 
-  <div class="input-row">
-    <input id="textIn" placeholder="Type a message…" autocomplete="off" onkeydown="if(event.key==='Enter')sendText()">
-    <button onclick="sendText()" title="Send">➤</button>
-  </div>
-  <div class="foot">
-    <select id="langSel" title="Language you speak"><option value="auto">🌐 Auto-detect</option></select>
-    <span><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>J</kbd> to talk</span>
-  </div>
+  <aside class="drawer" id="drawer">
+    <h3>Settings <button onclick="toggleDrawer()">✕</button></h3>
+    <div class="row"><div>Hands-free mode<small>Always listening for “Hey JUNO” — other speech is dropped, never stored</small></div><button class="sw" id="swHands" onclick="setting('hands')"></button></div>
+    <div class="row"><div>Interrupt by voice (beta)<small>Start talking to stop JUNO. Needs headphones or a quiet room. Esc / tapping the orb always works</small></div><button class="sw" id="swBarge" onclick="setting('barge')"></button></div>
+    <div class="row"><div>Speak replies<small>Turn off for silent, text-only answers</small></div><button class="sw" id="swSpeak" onclick="setting('speak')"></button></div>
+    <div class="row"><div>Show agent activity<small>Live tool calls and which route answered</small></div><button class="sw" id="swAct" onclick="setting('act')"></button></div>
+    <div class="row"><div>Language</div><select id="langSel"><option value="auto">🌐 Auto-detect</option></select></div>
+    <div class="row" style="display:block;border:none"><div>Agent tools <span id="toolCount" style="color:var(--dim)"></span><small id="modelLine"></small></div><div class="toolgrid" id="toolGrid"></div></div>
+    <div class="row" style="border:none"><div><small>Hotkey <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>J</kbd> · <kbd>Esc</kbd> interrupts · everything runs on this PC</small></div></div>
+  </aside>
+  <div id="toast"></div>
 </div>
 <audio id="voice"></audio>
 
 <script>
 const $=id=>document.getElementById(id);
 const inApp=()=>!!(window.pywebview&&window.pywebview.api);
-if(!/JUNO-Desktop/.test(navigator.userAgent)&&!window.pywebview)document.body.classList.add('browser');
+if(!window.pywebview)document.body.classList.add('browser');
 window.addEventListener('pywebviewready',()=>document.body.classList.remove('browser'));
 
-// ── auth (same session token as the other pages) ──────────────
+/* ════════ auth: same login session as the other pages ════════ */
 let AUTH_REQUIRED=true;
-function token(){return sessionStorage.getItem('juno_session');}
-function authHeaders(){const t=token();return t?{'Authorization':'Bearer '+t}:{};}
+const token=()=>sessionStorage.getItem('juno_session');
+const authHeaders=()=>token()?{'Authorization':'Bearer '+token()}:{};
 function toLogin(){sessionStorage.removeItem('juno_session');location.replace('auth.html?next=desktop.html');}
 async function api(url,opts={}){
   const r=await fetch(url,{...opts,headers:{...(opts.headers||{}),...authHeaders()}});
   if(r.status===401){toLogin();throw new Error('Please log in again');}
   return r;
 }
-(async()=>{
-  try{
-    const s=await(await fetch('/status')).json();
-    const langs=s.languages||[];
-    for(const l of langs){const o=document.createElement('option');o.value=l.code;o.textContent=(l.native===l.name?l.name:`${l.native} (${l.name})`);$('langSel').appendChild(o);}
-    AUTH_REQUIRED=!!s.auth_required;
-    if(s.auth_required){
-      if(!token())return toLogin();
-      const r=await(await fetch('/auth/session',{headers:authHeaders()})).json();
-      if(!r.valid)return toLogin();
-      setStatus(`Hi ${r.person||'there'} - tap the orb or press Ctrl+Alt+J`);
-    }
-    setInterval(checkReminders,3000);
-  }catch(e){setStatus('Cannot reach the JUNO server',true);}
-})();
 
-// ── UI helpers ─────────────────────────────────────────────────
-function setStatus(t,err){$('status').textContent=t;$('status').className=err?'err':'';}
-function setOrb(state){$('orb').className='orb '+state;if(state==='idle'||state==='thinking')setLevel(0);}
-function setLevel(v){document.documentElement.style.setProperty('--level',Math.max(0,Math.min(1,v)).toFixed(3));}
-function addMsg(role,text,steps,meta){
+/* ════════ settings (remembered) ════════ */
+const S={hands:false,barge:false,speak:true,act:true};
+try{Object.assign(S,JSON.parse(localStorage.getItem('juno_ui')||'{}'));}catch(e){}
+function saveS(){try{localStorage.setItem('juno_ui',JSON.stringify(S));}catch(e){}}
+function paintSettings(){
+  for(const [k,id] of [['hands','swHands'],['barge','swBarge'],['speak','swSpeak'],['act','swAct']])$(id).classList.toggle('on',!!S[k]);
+  $('hfPill').classList.toggle('on',S.hands);
+  $('hfText').textContent=S.hands?'Hands-free · say “Hey JUNO”':'Hands-free off';
+  if(!S.act)$('activity').classList.add('hidden');
+}
+async function setting(k){
+  S[k]=!S[k];saveS();paintSettings();
+  if(k==='hands'){S.hands?await startHandsFree():stopHandsFree();}
+}
+function toggleDrawer(){$('drawer').classList.toggle('open');$('gearBtn').classList.toggle('on',$('drawer').classList.contains('open'));}
+
+/* ════════ small helpers ════════ */
+let toastT=null;
+function toast(msg,err){const t=$('toast');t.textContent=msg;t.className='show'+(err?' err':'');clearTimeout(toastT);toastT=setTimeout(()=>t.className='',err?4200:2400);}
+function esc(s){return String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
+const feed=()=>$('feed');
+function scrollFeed(){const f=feed();f.scrollTop=f.scrollHeight;}
+function addUser(text,tag){
   const e=$('empty');if(e)e.remove();
-  const d=document.createElement('div');d.className='msg '+role;d.textContent=text;
-  if(steps&&steps.length){
-    const c=document.createElement('div');c.className='chips';
-    for(const s of steps){const ch=document.createElement('span');ch.className='chip'+(s.blocked?' blocked':'');
-      ch.textContent=(s.blocked?'🚫 ':'🛠 ')+s.tool;ch.title=s.blocked?'Blocked by the guard (not relevant)':JSON.stringify(s.result).slice(0,300);c.appendChild(ch);}
-    d.appendChild(c);
+  const d=document.createElement('div');d.className='msg user';d.textContent=text;
+  if(tag){const m=document.createElement('div');m.className='meta';m.textContent=tag;d.appendChild(m);}
+  feed().appendChild(d);trim();scrollFeed();
+}
+function newJunoBubble(){
+  const e=$('empty');if(e)e.remove();
+  const d=document.createElement('div');d.className='msg juno';d.innerHTML='<span class="body"></span>';
+  feed().appendChild(d);trim();scrollFeed();return d;
+}
+function trim(){while(feed().children.length>16)feed().firstChild.remove();}
+
+/* ════════ app state + orb ════════ */
+let state='idle';       // idle | listening | thinking | speaking | confirm | error
+const STATE_TEXT={idle:'Ready',listening:'Listening…',thinking:'Thinking…',speaking:'Speaking…',confirm:'Waiting for your OK',error:'Something went wrong'};
+function setState(s,label){
+  state=s;$('stateLabel').textContent=label||STATE_TEXT[s]||s;
+  const c=PAL[s]||PAL.idle;document.documentElement.style.setProperty('--acc',`rgb(${c[0].join(',')})`);
+  $('micBtn').classList.toggle('rec',s==='listening');
+}
+function setHeard(t,final){const h=$('heard');h.textContent=t||'';h.className=final?'final':'';}
+
+const PAL={idle:[[108,123,255],[155,107,255],[56,189,248]],listening:[[244,114,182],[236,72,153],[168,85,247]],
+  thinking:[[251,191,36],[249,115,22],[250,204,21]],speaking:[[34,211,238],[59,130,246],[16,185,129]],
+  confirm:[[250,204,21],[251,146,60],[244,63,94]],error:[[248,113,113],[239,68,68],[190,18,60]]};
+const orbCv=$('orb'),og=orbCv.getContext('2d');
+let W=0,H=0,DPR=1,cur=JSON.parse(JSON.stringify(PAL.idle)),lvl=0,lvlTarget=0,tt=0,followLeft=0;
+const parts=Array.from({length:70},(_,i)=>({a:Math.random()*6.283,r:1.25+Math.random()*0.9,s:(Math.random()*.5+.15)*(Math.random()<.5?-1:1),z:Math.random()*1.6+.5,o:Math.random()*.6+.25}));
+const bars=new Float32Array(56);
+function fitOrb(){DPR=Math.min(window.devicePixelRatio||1,2);W=orbCv.clientWidth;H=orbCv.clientHeight;orbCv.width=W*DPR;orbCv.height=H*DPR;og.setTransform(DPR,0,0,DPR,0,0);}
+window.addEventListener('resize',fitOrb);new ResizeObserver(fitOrb).observe(orbCv);
+let outAn=null,outData=null,outCtx=null;                               // JUNO's own voice (for the orb)
+function levelNow(){
+  if(state==='speaking'&&outAn){outAn.getByteTimeDomainData(outData);let s=0;for(const v of outData){const x=(v-128)/128;s+=x*x;}return Math.min(1,Math.sqrt(s/outData.length)*5);}
+  if(state==='listening'||(S.hands&&mic.stream&&state==='idle'))return Math.min(1,mic.level*7);
+  return 0;
+}
+function freqBars(){
+  let src=null,n=0;
+  if(state==='speaking'&&outAn){src=new Uint8Array(outAn.frequencyBinCount);outAn.getByteFrequencyData(src);}
+  else if(mic.an&&(state==='listening'||(S.hands&&state==='idle'))){src=new Uint8Array(mic.an.frequencyBinCount);mic.an.getByteFrequencyData(src);}
+  for(let i=0;i<bars.length;i++){
+    const t=src?src[Math.min(src.length-1,2+Math.floor(i*src.length*.42/bars.length))]/255:0;
+    bars[i]+=(t-bars[i])*.35;
   }
-  if(meta){const m=document.createElement('span');m.className='meta';m.textContent=meta;d.appendChild(m);}
-  $('feed').appendChild(d);
-  while($('feed').children.length>14)$('feed').firstChild.remove();
-  $('feed').scrollTop=$('feed').scrollHeight;
+}
+function drawOrb(){
+  tt+=.016;
+  const target=PAL[state]||PAL.idle;
+  for(let i=0;i<3;i++)for(let k=0;k<3;k++)cur[i][k]+=(target[i][k]-cur[i][k])*.06;
+  let lt=levelNow();
+  if(state==='idle'&&!(S.hands&&mic.stream))lt=.06+Math.sin(tt*1.3)*.04;
+  if(state==='thinking')lt=.18+Math.sin(tt*5)*.08;
+  if(state==='confirm')lt=.16+Math.abs(Math.sin(tt*3))*.14;
+  lvl+=(lt-lvl)*.22;freqBars();
+  og.clearRect(0,0,W,H);
+  const cx=W/2,cy=H/2,R=Math.min(W,H)*.27;
+  og.globalCompositeOperation='lighter';
+  const col=(i,a)=>`rgba(${cur[i].map(Math.round).join(',')},${a})`;
+  // outer glow
+  const glowR=Math.min(R*2.7,H*.5,W*.5);               // never larger than the canvas, or its edge shows
+  let g=og.createRadialGradient(cx,cy,R*.4,cx,cy,glowR);g.addColorStop(0,col(0,.34+lvl*.3));g.addColorStop(.55,col(1,.1));g.addColorStop(1,col(1,0));
+  og.fillStyle=g;og.fillRect(0,0,W,H);
+  // morphing layers
+  for(let L=0;L<4;L++){
+    og.beginPath();
+    const base=R*(1+L*.055),amp=R*(.07+lvl*.42)*(1-L*.12),sp=(.5+L*.28)*(state==='thinking'?2.4:1);
+    for(let i=0;i<=120;i++){
+      const a=i/120*6.2832,n=Math.sin(a*(2+L)+tt*sp+L*1.7)*.55+Math.sin(a*(3+L*2)-tt*sp*.8+L)*.3+Math.sin(a*(5+L)+tt*sp*1.7)*.15;
+      const r=base+amp*n,x=cx+Math.cos(a)*r,y=cy+Math.sin(a)*r;
+      i?og.lineTo(x,y):og.moveTo(x,y);
+    }
+    og.closePath();
+    const gg=og.createRadialGradient(cx-R*.3,cy-R*.35,R*.1,cx,cy,R*1.35);
+    gg.addColorStop(0,col(L%3,.78-L*.12));gg.addColorStop(.7,col((L+1)%3,.32));gg.addColorStop(1,col((L+2)%3,.03));
+    og.fillStyle=gg;og.fill();
+  }
+  // bright core
+  g=og.createRadialGradient(cx-R*.25,cy-R*.3,0,cx,cy,R*.85);g.addColorStop(0,'rgba(255,255,255,.62)');g.addColorStop(.4,col(0,.5));g.addColorStop(1,col(0,0));
+  og.fillStyle=g;og.beginPath();og.arc(cx,cy,R*.85,0,6.2832);og.fill();
+  // spectrum ring
+  const ringR=Math.min(R*1.62,H*.5-R*.7-4);           // keep the spectrum ring inside the canvas
+  for(let i=0;i<bars.length;i++){
+    const a=i/bars.length*6.2832-1.5708,b=bars[i],len=2+b*R*.62+(state==='thinking'?Math.abs(Math.sin(tt*4+i*.5))*4:0);
+    og.strokeStyle=col(i%3,.45+b*.5);og.lineWidth=2.2;og.lineCap='round';
+    og.beginPath();og.moveTo(cx+Math.cos(a)*ringR,cy+Math.sin(a)*ringR);og.lineTo(cx+Math.cos(a)*(ringR+len),cy+Math.sin(a)*(ringR+len));og.stroke();
+  }
+  // follow-up countdown arc (hands-free)
+  if(followLeft>0){
+    og.strokeStyle='rgba(255,255,255,.55)';og.lineWidth=2;og.beginPath();og.arc(cx,cy,ringR-6,-1.5708,-1.5708+6.2832*followLeft);og.stroke();
+  }
+  // orbiting particles
+  const spd=state==='thinking'?3.2:state==='idle'?1:1.6;
+  for(const p of parts){
+    p.a+=p.s*.012*spd;const r=R*p.r+Math.sin(tt*.9+p.a*3)*R*.06*(1+lvl*3);
+    og.fillStyle=col(Math.floor(p.a*3)%3<0?0:Math.abs(Math.floor(p.a*3))%3,p.o*(.5+lvl));
+    og.beginPath();og.arc(cx+Math.cos(p.a)*r,cy+Math.sin(p.a)*r*.92,p.z,0,6.2832);og.fill();
+  }
+  og.globalCompositeOperation='source-over';
+  requestAnimationFrame(drawOrb);
 }
 
-// ── speaking (with the orb pulsing to JUNO's voice) ────────────
-let outCtx=null,outAnalyser=null,outBuf=null;
-function setupOutputMeter(){
-  if(outCtx)return;
-  outCtx=new (window.AudioContext||window.webkitAudioContext)();
-  const src=outCtx.createMediaElementSource($('voice'));
-  outAnalyser=outCtx.createAnalyser();outAnalyser.fftSize=512;outBuf=new Float32Array(outAnalyser.fftSize);
-  src.connect(outAnalyser);outAnalyser.connect(outCtx.destination);
+/* ════════ microphone: one stream, an utterance segmenter ════════ */
+const SEG={frameMs:40,startMs:120,endSilenceMs:700,preRollMs:420,maxMs:22000,minMs:350};
+const mic={stream:null,ctx:null,src:null,proc:null,an:null,timer:null,rate:48000,level:0,ring:[],cap:null,noise:null,
+  loud:0,quiet:0,startedAt:0,handler:null,paused:false,bargeMs:0,capStart:0};
+async function micOpen(){
+  if(mic.stream)return;
+  mic.stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true,channelCount:1}});
+  mic.ctx=new (window.AudioContext||window.webkitAudioContext)();await mic.ctx.resume();
+  mic.rate=mic.ctx.sampleRate;mic.src=mic.ctx.createMediaStreamSource(mic.stream);
+  mic.an=mic.ctx.createAnalyser();mic.an.fftSize=512;mic.an.smoothingTimeConstant=.6;mic.src.connect(mic.an);
+  mic.proc=mic.ctx.createScriptProcessor(2048,1,1);
+  mic.proc.onaudioprocess=e=>{
+    const c=new Float32Array(e.inputBuffer.getChannelData(0));
+    mic.ring.push(c);const keep=Math.ceil(SEG.preRollMs/(2048/mic.rate*1000))+1;while(mic.ring.length>keep)mic.ring.shift();
+    if(mic.cap)mic.cap.push(c);
+  };
+  mic.src.connect(mic.proc);mic.proc.connect(mic.ctx.destination);
+  mic.noise=null;mic.timer=setInterval(micTick,SEG.frameMs);
 }
-function meterLoop(){
-  if($('voice').paused){return;}
-  outAnalyser.getFloatTimeDomainData(outBuf);let s=0;for(const v of outBuf)s+=v*v;
-  setLevel(Math.sqrt(s/outBuf.length)*5);requestAnimationFrame(meterLoop);
+function micClose(){
+  clearInterval(mic.timer);mic.timer=null;mic.handler=null;mic.cap=null;
+  try{mic.proc&&mic.proc.disconnect();mic.src&&mic.src.disconnect();}catch(e){}
+  if(mic.stream)mic.stream.getTracks().forEach(t=>t.stop());
+  if(mic.ctx)mic.ctx.close().catch(()=>{});
+  Object.assign(mic,{stream:null,ctx:null,src:null,proc:null,an:null,level:0,ring:[],noise:null});
 }
-async function speak(audioName){
-  try{
-    const r=await api('/audio/'+encodeURIComponent(audioName));
-    if(!r.ok)return;
-    const a=$('voice');if(a.src.startsWith('blob:'))URL.revokeObjectURL(a.src);
-    a.src=URL.createObjectURL(await r.blob());
-    setupOutputMeter();await outCtx.resume();
-    setOrb('speaking');await a.play();meterLoop();
-    a.onended=()=>{setOrb('idle');};
-  }catch(e){setOrb('idle');}
+const rmsOf=(an)=>{const b=new Float32Array(an.fftSize);an.getFloatTimeDomainData(b);let s=0;for(const v of b)s+=v*v;return Math.sqrt(s/b.length);};
+function micTick(){
+  if(!mic.an)return;
+  const rms=rmsOf(mic.an);mic.level+=(rms-mic.level)*.5;
+  const h=mic.handler;if(!h)return;
+  const now=performance.now();
+  if(mic.noise===null)mic.noise=rms;
+  const hi=Math.max(mic.noise*3,.012),lo=Math.max(mic.noise*1.8,.008);
+  if(rms<hi)mic.noise=rms<mic.noise?mic.noise*.7+rms*.3:mic.noise*.995+rms*.005;
+  if(mic.paused){                                  // JUNO is talking
+    if(S.barge&&h.onBarge){
+      const bh=Math.max(mic.noise*6,.055);
+      mic.bargeMs=rms>bh?mic.bargeMs+SEG.frameMs:0;
+      if(mic.bargeMs>=260){mic.bargeMs=0;h.onBarge();}
+    }
+    return;
+  }
+  if(!mic.cap){
+    if(rms>hi){mic.loud+=SEG.frameMs;if(mic.loud>=SEG.startMs){mic.cap=[...mic.ring];mic.capStart=now;mic.quiet=0;h.onStart&&h.onStart();}}
+    else mic.loud=0;
+    if(h.noSpeechMs&&now-mic.startedAt>h.noSpeechMs){const f=h.onTimeout;mic.handler=null;f&&f();}
+  }else{
+    if(rms<lo)mic.quiet+=SEG.frameMs;else if(rms>hi)mic.quiet=0;
+    if(mic.quiet>=SEG.endSilenceMs||now-mic.capStart>SEG.maxMs)micFinish();
+  }
 }
-
-// ── recording: raw mic -> 16 kHz WAV, stops when you pause ─────
-const VAD={frameMs:50,startMs:150,endSilenceMs:900,noSpeechMs:8000,maxMs:20000};
-let recording=false,busy=false,stream=null,inCtx=null,micSrc=null,recNode=null,pcm=[],vadTimer=null,cancelReason=null;
-
-async function toggleMic(){
-  if(busy)return;
-  if(recording)return stopRec();
-  try{
-    if(!$('voice').paused){$('voice').pause();}
-    stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,channelCount:1}});
-    inCtx=new (window.AudioContext||window.webkitAudioContext)();await inCtx.resume();
-    micSrc=inCtx.createMediaStreamSource(stream);
-    recNode=inCtx.createScriptProcessor(4096,1,1);pcm=[];
-    recNode.onaudioprocess=e=>{if(recording)pcm.push(new Float32Array(e.inputBuffer.getChannelData(0)));};
-    micSrc.connect(recNode);recNode.connect(inCtx.destination);
-    recording=true;cancelReason=null;startVAD();
-    setOrb('listening');setStatus('Listening… I stop when you pause');
-  }catch(e){setStatus('Microphone error: '+e.message,true);releaseMic();}
+function micFinish(){
+  const chunks=mic.cap;mic.cap=null;mic.loud=0;mic.quiet=0;const h=mic.handler;
+  if(!chunks||!h)return;
+  const wav=encodeWav(chunks,mic.rate);
+  if(wav.seconds<SEG.minMs/1000){h.onTooShort&&h.onTooShort();return;}
+  if(h.once)mic.handler=null;
+  h.onUtterance(wav.blob,wav.seconds);
 }
-function startVAD(){
-  const an=inCtx.createAnalyser();an.fftSize=1024;micSrc.connect(an);
-  const buf=new Float32Array(an.fftSize),t0=performance.now();
-  let noise=null,loud=0,quiet=0,spoke=false;
-  vadTimer=setInterval(()=>{
-    an.getFloatTimeDomainData(buf);let s=0;for(const v of buf)s+=v*v;
-    const rms=Math.sqrt(s/buf.length),el=performance.now()-t0;setLevel(rms*6);
-    if(noise===null)noise=rms;
-    const hi=Math.max(noise*3,.012),lo=Math.max(noise*1.8,.008);
-    if(rms<hi)noise=rms<noise?noise*.7+rms*.3:noise*.995+rms*.005;
-    if(rms>hi){loud+=VAD.frameMs;quiet=0;if(!spoke&&loud>=VAD.startMs)spoke=true;}
-    else if(rms<lo){quiet+=VAD.frameMs;if(!spoke)loud=0;}
-    if(spoke&&quiet>=VAD.endSilenceMs)stopRec();
-    else if(!spoke&&el>=VAD.noSpeechMs){cancelReason="I didn't hear anything.";stopRec();}
-    else if(el>=VAD.maxMs)stopRec();
-  },VAD.frameMs);
-}
-function releaseMic(){
-  if(vadTimer){clearInterval(vadTimer);vadTimer=null;}
-  try{recNode&&recNode.disconnect();micSrc&&micSrc.disconnect();}catch(e){}
-  if(stream)stream.getTracks().forEach(t=>t.stop());
-  const rate=inCtx?inCtx.sampleRate:48000;if(inCtx)inCtx.close().catch(()=>{});
-  inCtx=micSrc=recNode=stream=null;return rate;
-}
-async function stopRec(){
-  if(!recording)return;
-  recording=false;const rate=releaseMic();
-  if(cancelReason){setStatus(cancelReason);setOrb('idle');return;}
-  const wav=encodeWav(pcm,rate);pcm=[];
-  if(wav.seconds<.4){setStatus('Too short - try again');setOrb('idle');return;}
-  const fd=new FormData();fd.append('file',wav.blob,'recording.wav');fd.append('language',$('langSel').value||'auto');
-  await ask(()=>api('/voice_chat',{method:'POST',body:fd}),true);
-}
+function listen(handler){mic.handler=handler;mic.startedAt=performance.now();mic.loud=0;mic.quiet=0;mic.cap=null;mic.paused=false;mic.bargeMs=0;}
 function encodeWav(chunks,inRate){
   let total=0;for(const c of chunks)total+=c.length;
   const input=new Float32Array(total);let off=0;for(const c of chunks){input.set(c,off);off+=c.length;}
@@ -250,46 +413,269 @@ function encodeWav(chunks,inRate){
   dv.setUint32(24,16000,true);dv.setUint32(28,32000,true);dv.setUint16(32,2,true);dv.setUint16(34,16,true);w(36,'data');dv.setUint32(40,n*2,true);
   new Int16Array(buf,44).set(out);return {blob:new Blob([buf],{type:'audio/wav'}),seconds:n/16000};
 }
+async function micAccess(){
+  try{await micOpen();return true;}
+  catch(e){toast('Microphone: '+(e.name==='NotAllowedError'?'permission denied':e.message),true);setState('error','Microphone unavailable');setTimeout(()=>idleOrListen(),1800);return false;}
+}
 
-// ── asking JUNO (voice or text) ────────────────────────────────
-async function ask(request,isVoice){
-  busy=true;setOrb('thinking');setStatus('Thinking…');
+/* ════════ streaming client: one request -> a stream of events ════════ */
+let inflight=null,cur_={bubble:null,body:null,steps:{},route:null,t0:0,heardAt:0,text:''};
+let audioQueue=[],audioPlaying=false,streamDone=true,audioToken=0,confirming=false;
+async function stream(url,opts){
+  interrupt(true);confirming=false;$('confirm').classList.add('hidden');       // any new request cancels a waiting action
+  const ctl=new AbortController();inflight=ctl;streamDone=false;
+  cur_={bubble:null,body:null,steps:{},route:null,t0:performance.now(),heardAt:0,text:''};
+  clearActivity();setState('thinking');
   try{
-    const r=await request();
-    const d=await r.json().catch(()=>({error:'Server error '+r.status}));
-    if(!r.ok){throw new Error(d.error==='No speech detected'?"I couldn't make out any words - try again.":(d.error||d.detail||'Server error '+r.status));}
-    if(isVoice&&d.transcript)addMsg('user',d.transcript,null,d.language&&d.language!=='en'?'🌐 '+d.language_name:'');
-    const t=d.timings;
-    addMsg('juno',d.response,d.agent_steps,t?`⏱ ${t.total}s`:'');
-    setStatus('');
-    if(d.audio_path)await speak(d.audio_path);else setOrb('idle');
-  }catch(e){setStatus(e.message,true);setOrb('idle');}
-  finally{busy=false;}
+    const r=await fetch(url,{...opts,signal:ctl.signal,headers:{...(opts.headers||{}),...authHeaders()}});
+    if(r.status===401){toLogin();return;}
+    if(!r.ok||!r.body){let m='Server error '+r.status;try{m=(await r.json()).detail||m;}catch(e){}throw new Error(m);}
+    const rd=r.body.getReader(),dec=new TextDecoder();let buf='';
+    for(;;){
+      const {value,done}=await rd.read();if(done)break;
+      buf+=dec.decode(value,{stream:true});let i;
+      while((i=buf.indexOf('\n'))>=0){const line=buf.slice(0,i).trim();buf=buf.slice(i+1);if(line){try{onEvent(JSON.parse(line));}catch(e){console.warn('bad event',line,e);}}}
+    }
+  }catch(e){
+    if(e.name==='AbortError')return;
+    toast(e.message||'Request failed',true);setState('error');streamDone=true;setTimeout(()=>{if(state==='error')idleOrListen();},1800);
+  }finally{if(inflight===ctl)inflight=null;}
 }
-function sendText(){
-  const q=$('textIn').value.trim();if(!q||busy)return;
-  $('textIn').value='';addMsg('user',q);
-  ask(()=>api('/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:q,language:'en'})}),false);
+function sendVoice(blob,wake){
+  const fd=new FormData();fd.append('file',blob,'speech.wav');fd.append('language',$('langSel').value||'auto');
+  fd.append('wake',wake?'true':'false');fd.append('speak',S.speak?'true':'false');
+  return stream('/voice_stream',{method:'POST',body:fd});
+}
+function sendText(q){
+  q=(q??$('textIn').value).trim();if(!q)return;$('textIn').value='';
+  addUser(q);
+  return stream('/chat_stream',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:q,language:'en',speak:S.speak})});
+}
+async function answerConfirm(approve){
+  confirming=false;$('confirm').classList.add('hidden');
+  return stream('/agent/confirm',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({approve,speak:S.speak})});
 }
 
-// ── reminders: announced out loud when due ─────────────────────
+function onEvent(ev){
+  switch(ev.type){
+    case 'ignored': setHeard('· heard something not for me ·');setTimeout(()=>setHeard(''),1800);streamDone=true;setState('idle');idleOrListen();break;
+    case 'wake': setState('thinking','Hey! I\'m here');setHeard('“'+ev.heard+'”');flashWake();break;
+    case 'transcript':
+      cur_.heardAt=performance.now()-cur_.t0;addUser(ev.text,ev.language&&ev.language!=='en'?'🌐 '+ev.language_name:'');setHeard('“'+ev.text+'”',true);
+      $('hud').title='Heard in '+ev.stt_s+' s';break;
+    case 'route': cur_.route=ev.route;paintRoute(ev.route);if(ev.route==='confirm'){confirming=false;$('confirm').classList.add('hidden');}break;
+    case 'tool_start': stepStart(ev);break;
+    case 'tool_end': stepEnd(ev);break;
+    case 'confirm': showConfirm(ev);break;
+    case 'text': appendText(ev.delta);break;
+    case 'audio': enqueueAudio(ev);break;
+    case 'tts_error': toast('Voice unavailable: '+ev.error,true);break;
+    case 'error': toast(ev.error||'Error',true);setState('error');streamDone=true;setTimeout(()=>{if(state==='error')idleOrListen();},1800);break;
+    case 'done': finishStream(ev);break;
+  }
+}
+
+/* ── activity timeline ── */
+const ROUTE_LABEL={reflex:['⚡ Reflex','no LLM call'],agent:['🧠 Agent','tools + 1 LLM'],chat:['💬 Chat','streaming'],confirm:['🛡 Confirm','your decision']};
+function clearActivity(){const a=$('activity');a.innerHTML='';a.classList.add('hidden');}
+function activityEl(){const a=$('activity');if(S.act)a.classList.remove('hidden');return a;}
+function paintRoute(route){
+  const a=activityEl();const [l,s]=ROUTE_LABEL[route]||[route,''];
+  const d=document.createElement('div');d.className='route';d.innerHTML=`<b class="${route}">${esc(l)}</b><span>${esc(s)}</span>`;d.id='routeRow';a.appendChild(d);
+}
+function argSummary(a){const v=Object.values(a||{}).map(x=>typeof x==='string'?x:JSON.stringify(x));return v.join(', ').slice(0,38);}
+function resSummary(r){
+  if(r==null)return '';if(typeof r!=='object')return String(r).slice(0,40);
+  if(r.error)return '⚠ '+String(r.error).slice(0,40);
+  for(const k of ['spoken','answer','result','summary','saved','opened','closed','volume','brightness','people','battery_percent'])if(r[k]!=null){
+    const v=r[k];return (k==='volume'?v+'%':k==='brightness'?v+'%':k==='battery_percent'?v+'%':Array.isArray(v)?v.join(', '):String(v)).slice(0,34);}
+  return Object.entries(r).slice(0,2).map(([k,v])=>k+': '+(typeof v==='object'?'…':v)).join(' · ').slice(0,34);
+}
+function stepStart(ev){
+  const a=activityEl();const d=document.createElement('div');d.className='step run';
+  d.innerHTML=`<span class="ic">${esc(ev.icon||'🛠')}</span><span class="nm">${esc(ev.tool)}</span><span class="ar">${esc(argSummary(ev.arguments))}</span><span class="st">running</span>`;
+  a.appendChild(d);a.scrollTop=a.scrollHeight;(cur_.steps[ev.tool]=cur_.steps[ev.tool]||[]).push(d);
+}
+function stepEnd(ev){
+  const list=cur_.steps[ev.tool]||[];const d=list.shift();if(!d)return;
+  d.classList.remove('run');
+  const st=d.querySelector('.st');
+  if(ev.blocked){d.classList.add('blocked');st.textContent='blocked by guard';}
+  else if(ev.pending){d.classList.add('wait');st.textContent='waiting for OK';}
+  else{d.classList.add('ok');st.textContent='✓ '+resSummary(ev.result)+(ev.ms?' · '+ev.ms+'ms':'');}
+}
+function showConfirm(ev){
+  $('confIcon').textContent=ev.icon||'⚠️';$('confQ').textContent=ev.prompt;$('confirm').classList.remove('hidden');
+  confirming=true;setState('confirm');
+}
+
+/* ── streamed answer ── */
+function appendText(delta){
+  if(!cur_.bubble){cur_.bubble=newJunoBubble();cur_.body=cur_.bubble.querySelector('.body');}
+  cur_.text+=delta;
+  const s=document.createElement('span');s.className='w';s.textContent=delta;cur_.body.appendChild(s);scrollFeed();
+  if(state==='thinking'&&!audioPlaying&&!S.speak)setState('thinking','Answering…');
+}
+function finishStream(ev){
+  streamDone=true;
+  if(!cur_.bubble&&ev.reply){cur_.bubble=newJunoBubble();cur_.body=cur_.bubble.querySelector('.body');cur_.body.textContent=ev.reply;}
+  const t=ev.timings||{};const first=t.first_audio??t.first_text??t.total;
+  if(first!=null){
+    const el=$('hud');el.textContent='⚡ '+first.toFixed(1)+' s';el.className='pill '+(first<1.6?'fast':first<3.2?'mid':'slow');
+    el.title=`Time to first spoken word: ${first.toFixed(2)} s\nTotal: ${(t.total??0).toFixed(2)} s\nRoute: ${ev.route} · LLM calls: ${ev.llm_calls}`;
+    if(cur_.bubble){const m=document.createElement('div');m.className='meta';m.innerHTML=`<span>${(ROUTE_LABEL[ev.route]||[ev.route])[0]}</span><span>⏱ ${first.toFixed(1)} s</span>`;cur_.bubble.appendChild(m);}
+  }
+  const rr=$('routeRow');if(rr&&ev.llm_calls!=null)rr.insertAdjacentHTML('beforeend',`<span style="margin-left:auto">${ev.llm_calls} LLM call${ev.llm_calls===1?'':'s'}</span>`);
+  if(!audioPlaying&&audioQueue.length===0)allDone();
+}
+
+/* ── speaking: play sentences as they arrive ── */
+function setupOut(){
+  if(outCtx)return;
+  outCtx=new (window.AudioContext||window.webkitAudioContext)();
+  const src=outCtx.createMediaElementSource($('voice'));outAn=outCtx.createAnalyser();outAn.fftSize=512;
+  outData=new Uint8Array(outAn.fftSize);src.connect(outAn);outAn.connect(outCtx.destination);
+}
+function enqueueAudio(ev){
+  if(!S.speak)return;
+  const token=audioToken;
+  const p=api('/audio/'+encodeURIComponent(ev.name)).then(r=>r.ok?r.blob():null).then(b=>b?URL.createObjectURL(b):null).catch(()=>null);
+  audioQueue.push({p,token});
+  if(!audioPlaying)playNext();
+}
+async function playNext(){
+  const item=audioQueue.shift();
+  if(!item){audioPlaying=false;if(streamDone)allDone();return;}
+  audioPlaying=true;
+  const url=await item.p;
+  if(item.token!==audioToken)return;                       // interrupted meanwhile
+  if(!url){playNext();return;}
+  const a=$('voice');if(a.src.startsWith('blob:'))URL.revokeObjectURL(a.src);
+  a.src=url;
+  try{setupOut();await outCtx.resume();setState('speaking');if(mic.stream)mic.paused=true;await a.play();}
+  catch(e){playNext();return;}
+  a.onended=()=>{if(item.token===audioToken)playNext();};
+}
+function allDone(){
+  audioPlaying=false;
+  if(confirming){setState('confirm');                      // still waiting for the user's OK: keep listening for yes / no
+    if(S.hands&&mic.stream){followLeft=1;startFollowUp();armHandsFree();setState('confirm');}return;}
+  setState('idle');setHeard('');
+  if(S.hands&&mic.stream){followLeft=1;startFollowUp();}  // keep listening for a follow-up without the wake word
+  idleOrListen();
+}
+function interrupt(silent){
+  audioToken++;audioQueue=[];audioPlaying=false;
+  const a=$('voice');try{a.pause();}catch(e){}
+  if(inflight){try{inflight.abort();}catch(e){}inflight=null;}
+  if(cur_.bubble&&!silent&&!streamDone)cur_.bubble.classList.add('cut');
+  streamDone=true;mic.paused=false;
+  if(!silent){setState('idle');setHeard('');idleOrListen();}
+}
+
+/* ════════ talking: tap-to-talk and hands-free ════════ */
+let followTimer=null,followUntil=0;
+function startFollowUp(){
+  clearInterval(followTimer);followUntil=performance.now()+7000;
+  followTimer=setInterval(()=>{
+    const left=(followUntil-performance.now())/7000;followLeft=Math.max(0,left);
+    if(left<=0){clearInterval(followTimer);followTimer=null;followLeft=0;
+      if(S.hands&&state==='idle'&&mic.stream)$('stateLabel').textContent='Say “Hey JUNO”';}
+  },60);
+}
+const inFollowUp=()=>followLeft>0;
+
+function flashWake(){const l=$('stateLabel');l.style.transform='scale(1.12)';setTimeout(()=>l.style.transform='',260);}
+
+async function orbTap(){
+  if(state==='speaking'||state==='thinking'){interrupt();return;}     // tap = interrupt
+  if(state==='listening'){micFinishNow();return;}
+  await pushToTalk();
+}
+function micFinishNow(){if(mic.cap&&mic.cap.length)micFinish();else{mic.handler=null;idleOrListen();}}
+async function pushToTalk(){
+  if(!await micAccess())return;
+  setState('listening');setHeard('');
+  listen({once:true,noSpeechMs:8000,
+    onStart(){setHeard('…');},
+    onUtterance(blob){setState('thinking');sendVoice(blob,false);},
+    onTooShort(){setHeard('too short');idleOrListen();},
+    onTimeout(){setHeard('I didn\'t hear anything');setTimeout(()=>setHeard(''),1600);setState('idle');idleOrListen();},
+    onBarge(){}
+  });
+}
+function idleOrListen(){
+  if(state==='speaking'||state==='thinking'||state==='confirm')return;
+  if(S.hands&&mic.stream){armHandsFree();}
+  else if(!S.hands&&mic.stream&&state==='idle'&&!mic.handler)micClose();
+}
+function armHandsFree(){
+  mic.paused=false;
+  setState('idle',S.hands?(inFollowUp()?'Listening for your follow-up…':'Say “Hey JUNO”'):'Ready');
+  listen({once:false,noSpeechMs:0,
+    onStart(){setHeard('…');},
+    onUtterance(blob){setHeard('');mic.paused=true;sendVoice(blob,!inFollowUp());},
+    onTooShort(){setHeard('');},
+    onBarge(){interrupt();pushToTalkFromBarge();}
+  });
+}
+function pushToTalkFromBarge(){setState('listening');}
+async function startHandsFree(){
+  if(!await micAccess()){S.hands=false;saveS();paintSettings();return;}
+  toast('Hands-free on — say “Hey JUNO”');armHandsFree();
+}
+function stopHandsFree(){
+  if(state==='listening'||state==='idle'){mic.handler=null;}
+  if(!mic.handler&&state!=='thinking'&&state!=='speaking')micClose();
+  followLeft=0;setState('idle');
+}
+window.junoHotkey=()=>{orbTap();};
+window.addEventListener('keydown',e=>{if(e.key==='Escape'){if($('drawer').classList.contains('open'))toggleDrawer();else interrupt();}});
+
+/* ════════ reminders: announced out loud when due ════════ */
 async function checkReminders(){
   if(AUTH_REQUIRED&&!token())return;
   try{
     const r=await api('/reminders/due');if(!r.ok)return;
     for(const rem of (await r.json()).due||[]){
       if(inApp())window.pywebview.api.show();
-      addMsg('alert','⏰ Reminder: '+rem.message);
+      const d=document.createElement('div');d.className='msg alert';d.textContent='⏰ Reminder: '+rem.message;feed().appendChild(d);scrollFeed();
+      if(!S.speak||state==='speaking')continue;
       const t=await(await api('/tts?text='+encodeURIComponent('Reminder: '+rem.message),{method:'POST'})).json();
-      if(t.audio_file&&!busy&&!recording)await speak(t.audio_file);
+      if(t.audio_file)enqueueAudio({name:t.audio_file});
     }
   }catch(e){}
 }
 
-// ── desktop window controls (only inside the JUNO app) ─────────
+/* ════════ window controls (desktop app only) ════════ */
 function hideWin(){if(inApp())window.pywebview.api.hide();}
 async function togglePin(){if(!inApp())return;const on=await window.pywebview.api.toggle_on_top();$('pinBtn').classList.toggle('on',!!on);}
-window.junoHotkey=()=>{if(!busy)toggleMic();};          // called by the global hotkey
+
+/* ════════ startup ════════ */
+const QUICK=[['☀️ Briefing','Give me my briefing'],['🔋 Battery','How much battery do I have?'],['📸 Screenshot','Take a screenshot'],
+  ['🖥 My screen',"What's on my screen?"],['⛅ Weather',"What's the weather?"],['🔊 Volume 30','Set the volume to 30'],['⏰ 1 min timer','Set a timer for 1 minute'],['🔒 Lock PC','Lock the computer']];
+for(const [label,q] of QUICK){const b=document.createElement('button');b.className='chip';b.textContent=label;b.onclick=()=>sendText(q);$('quick').appendChild(b);}
+paintSettings();fitOrb();requestAnimationFrame(drawOrb);
+(async()=>{
+  try{
+    const s=await(await fetch('/status')).json();
+    for(const l of s.languages||[]){const o=document.createElement('option');o.value=l.code;o.textContent=(l.native===l.name?l.name:`${l.native} (${l.name})`);$('langSel').appendChild(o);}
+    AUTH_REQUIRED=!!s.auth_required;
+    if(AUTH_REQUIRED){
+      if(!token())return toLogin();
+      const r=await(await fetch('/auth/session',{headers:authHeaders()})).json();
+      if(!r.valid)return toLogin();
+      setHeard('Welcome back, '+(r.person||'there'));setTimeout(()=>setHeard(''),2500);
+    }
+    try{
+      const t=await(await api('/agent/tools')).json();
+      $('toolCount').textContent='('+t.tools.length+')';$('modelLine').textContent='Model '+t.model+' · vision '+t.vision_model;
+      for(const x of t.tools){const sp=document.createElement('span');sp.textContent=x.icon+' '+x.name.replace(/_/g,' ');sp.title=x.description;if(x.confirms)sp.className='risky';$('toolGrid').appendChild(sp);}
+    }catch(e){}
+    setInterval(checkReminders,3000);
+    if(S.hands)startHandsFree();
+  }catch(e){setState('error','Cannot reach the JUNO server');}
+})();
 </script>
 </body>
 </html>

@@ -247,7 +247,7 @@
 
         // Where to go after login: only JUNO's own pages are allowed (no open redirect)
         const NEXT_PAGE = ['index.html', 'desktop.html'].includes(new URLSearchParams(location.search).get('next'))
-            ? new URLSearchParams(location.search).get('next') : 'index.html';
+            ? new URLSearchParams(location.search).get('next') : 'desktop.html';
 
         function showStatus(message, type) {
             status.textContent = message;

@@ -27,7 +27,7 @@ sys.path.insert(0, str(BASE_DIR))
 PORT = int(os.getenv("JUNO_PORT", "8000"))
 ORIGIN = f"http://127.0.0.1:{PORT}"
 HOTKEY = os.getenv("JUNO_HOTKEY", "ctrl+alt+j")
-WIDTH, HEIGHT = 400, 640
+WIDTH, HEIGHT = 440, 760
 
 # ── logging: pythonw has no console, so keep output in a file ─────────────────
 (BASE_DIR / "logs").mkdir(exist_ok=True)
