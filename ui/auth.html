@@ -245,6 +245,10 @@
 
         const sleep = ms => new Promise(r => setTimeout(r, ms));
 
+        // Where to go after login: only JUNO's own pages are allowed (no open redirect)
+        const NEXT_PAGE = ['index.html', 'desktop.html'].includes(new URLSearchParams(location.search).get('next'))
+            ? new URLSearchParams(location.search).get('next') : 'index.html';
+
         function showStatus(message, type) {
             status.textContent = message;
             status.className = type;
@@ -347,7 +351,7 @@
 
         function proceedToJuno() {
             if (sessionStorage.getItem('juno_session')) {
-                window.location.href = 'index.html';
+                window.location.href = NEXT_PAGE;
             }
         }
 
@@ -356,7 +360,7 @@
         window.addEventListener('load', async () => {
             try {
                 const s = await (await fetch('/status')).json();
-                if (!s.auth_required) { window.location.replace('index.html'); return; }
+                if (!s.auth_required) { window.location.replace(NEXT_PAGE); return; }
                 if (!s.face_auth_available) {
                     showStatus('❌ Face login is not available on the server (check the server window).', 'error');
                     return;
@@ -368,7 +372,7 @@
                     })).json();
                     if (r.valid) {
                         showStatus(`✅ Already logged in as ${r.person}. Redirecting...`, 'success');
-                        setTimeout(() => window.location.replace('index.html'), 1000);
+                        setTimeout(() => window.location.replace(NEXT_PAGE), 1000);
                         return;
                     }
                     sessionStorage.removeItem('juno_session');

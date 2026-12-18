@@ -210,7 +210,7 @@ h1{
   margin:2px 0 12px;outline:none;cursor:pointer;
 }
 .lang-sel option{color:#111}
-.msg-tag{display:block;font-size:10px;opacity:.55;margin-top:4px;letter-spacing:.3px}
+.msg-tag{display:block;font-size:10px;opacity:.55;margin-top:4px;letter-spacing:.3px;white-space:pre-line}
 
 /* responsive */
 @media(max-width:520px){.card{padding:32px 22px 28px}}
@@ -314,6 +314,18 @@ function fillLanguages(status){
 let recording=false,stream=null,busy=false;
 
 // ── UI helpers ──────────────────────────────────────────
+// One line per agent step, e.g. "🛠 calculator(1234*5678) → 7006652" or "🚫 get_time (not relevant)"
+function toolTag(steps){
+  if(!steps||!steps.length)return '';
+  return steps.map(s=>{
+    const args=Object.values(s.arguments||{}).map(v=>typeof v==='string'?v:JSON.stringify(v)).join(', ');
+    if(s.blocked)return `🚫 ${s.tool} - blocked by guard (not relevant)`;
+    let res=s.result;
+    if(res&&typeof res==='object')res=res.result??res.answer??res.people??res.red_flags??res.interactions??res.saved??res.facts??res.time??JSON.stringify(res);
+    res=typeof res==='string'?res:JSON.stringify(res);
+    return `🛠 ${s.tool}(${args.slice(0,40)}) → ${String(res).slice(0,70)} · ${s.ms}ms`;
+  }).join(String.fromCharCode(10));
+}
 function setStatus(txt,cls){
   document.getElementById('statusText').textContent=txt;
   document.getElementById('status').className='status '+(cls||'');
@@ -516,7 +528,7 @@ async function processAudio(rate){
     const t=data.timings||{};
     const timeTag=t.total!=null?`⏱ ${t.total}s (hearing ${t.speech_to_text}s · thinking ${t.thinking}s · voice ${t.voice}s)`:'';
     const ttsTag=data.tts_error&&!data.audio_path?'🔇 '+data.tts_error:'';
-    if(data.response)  addMsg('juno',data.response,[timeTag,ttsTag].filter(Boolean).join('  '));
+    if(data.response)  addMsg('juno',data.response,[toolTag(data.agent_steps),timeTag,ttsTag].filter(Boolean).join(String.fromCharCode(10)));
 
     // ── Play TTS audio ──────────────────────────────────
     if(data.audio_path){

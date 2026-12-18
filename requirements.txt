@@ -22,3 +22,13 @@ dlib-bin>=19.24; sys_platform == "win32"
 dlib>=19.24; sys_platform != "win32"
 # face_recognition_models still uses pkg_resources, which newer setuptools removes
 setuptools<81
+
+# Desktop app and PC-control tools
+pywebview>=5.0
+pystray>=0.19
+keyboard>=0.13
+pycaw>=20240316; sys_platform == "win32"
+comtypes>=1.4; sys_platform == "win32"
+screen_brightness_control>=0.20
+psutil>=5.9
+pyperclip>=1.8

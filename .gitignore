@@ -34,3 +34,5 @@ face_samples/
 Thumbs.db
 desktop.ini
 *.tmp
+memory_facts.json
+reminders.json

@@ -25,8 +25,9 @@ import numpy as np
 
 # Ensure UTF-8 encoding for Windows console
 if sys.platform == 'win32':
-    sys.stdout.reconfigure(encoding='utf-8')
-    sys.stderr.reconfigure(encoding='utf-8')
+    for _stream in (sys.stdout, sys.stderr):
+        if _stream is not None and hasattr(_stream, "reconfigure"):   # None under pythonw (no console)
+            _stream.reconfigure(encoding='utf-8')
 
 BASE_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE_DIR))
@@ -149,7 +150,9 @@ OLLAMA_URL = f"{OLLAMA_HOST}/api/chat"
 _ollama = requests.Session()          # reuse one connection instead of reconnecting each time
 # Ollama RELOADS the model (2-3 s) whenever these change between requests, so every
 # request - including the startup warm-up - uses exactly the same values.
-LLM_OPTIONS = {"num_ctx": 1024, "temperature": 0.5, "top_k": 20, "top_p": 0.85}
+# num_ctx 4096: room for the agent's tool descriptions and long consultation transcripts
+# (the KV cache for 4096 tokens fits in the 4 GB GPU next to llama3.2:3b).
+LLM_OPTIONS = {"num_ctx": 4096, "temperature": 0.5, "top_k": 20, "top_p": 0.85}
 LLM_KEEP_ALIVE = "60m"                # stay in memory for an hour between questions
 SYSTEM_PROMPT = (
     "You are JUNO, a friendly and helpful voice assistant running on the user's own computer. "
@@ -157,8 +160,10 @@ SYSTEM_PROMPT = (
     "when spoken aloud. Greetings and everyday questions are always fine to answer - never refuse them. "
     "Do not use lists, markdown or emojis."
 )
-# Fast 1B model by default. For better Indian-language replies try JUNO_OLLAMA_MODEL=gemma3:4b
-OLLAMA_MODEL = os.getenv("JUNO_OLLAMA_MODEL", "llama3.2:1b")
+# Benchmarked on this laptop (AMD RX 6500M, 4 GB): llama3.2:3b fits fully on the GPU, answers
+# in ~0.33 s and got 10/10 test questions (1b: 9/10). gemma3:4b writes better Malayalam but
+# only 59% fits on the GPU, so it is 5x slower - set JUNO_OLLAMA_MODEL=gemma3:4b to use it.
+OLLAMA_MODEL = os.getenv("JUNO_OLLAMA_MODEL", "llama3.2:3b")
 PIPER_EXE = str(BASE_DIR / "piper" / ("piper.exe" if sys.platform == "win32" else "piper"))
 
 # Generated speech is written here with random names and served only from here
@@ -686,6 +691,47 @@ def synthesize_speech(text, language="en"):
         return None, f"TTS error: {str(e)}"
 
 
+# ==================== AGENT ====================
+from agent import Agent
+import tools as agent_tools
+import pc_tools
+
+AGENT_ENABLED = os.getenv("JUNO_AGENT", "1") != "0"
+VISION_MODEL = os.getenv("JUNO_VISION_MODEL", "gemma3:4b")
+AGENT_SYSTEM_PROMPT = SYSTEM_PROMPT + (
+    " You run on the user's Windows PC and can control it with tools: volume, brightness, music, "
+    "websites and web searches, reminders and timers, reading the screen or the clipboard, system "
+    "status, finding and opening files, opening apps, memory, the camera, medicines and symptoms. "
+    "Use a tool only when the request needs it; for general knowledge answer directly. When a tool "
+    "returns information, always tell the user what it found in plain words (for medicines and symptoms "
+    "this is general safety information, so share it), then suggest checking with a doctor or pharmacist."
+)
+fact_memory = agent_tools.FactMemory(BASE_DIR / "memory_facts.json")
+reminders = pc_tools.Reminders(BASE_DIR / "reminders.json")
+file_finder = pc_tools.FileFinder()
+juno_agent = Agent(agent_tools.build_tools(launch_application, fact_memory, OLLAMA_HOST, VISION_MODEL)
+                   + pc_tools.build_pc_tools(reminders, file_finder, OLLAMA_HOST, VISION_MODEL),
+                   model=OLLAMA_MODEL, host=OLLAMA_HOST, system_prompt=AGENT_SYSTEM_PROMPT,
+                   options=LLM_OPTIONS, keep_alive=LLM_KEEP_ALIVE)
+
+
+def answer(user_text, language):
+    """Reply to the user: the tool-using agent for English, plain chat for other languages
+    (small models pick tools unreliably in Malayalam/Hindi). Returns (reply, agent_steps)."""
+    history = conversation_history[-MAX_HISTORY:]
+    if AGENT_ENABLED and language == "en":
+        facts = fact_memory.all_facts()
+        extra = ("Facts the user asked you to remember: " + " ".join(facts[-10:])) if facts else ""
+        try:
+            result = juno_agent.run(user_text, history=history, extra_system=extra)
+            print(f"[AGENT] {result.llm_calls} LLM call(s), tools: "
+                  f"{[s['tool'] + (' (blocked)' if s['blocked'] else '') for s in result.trace()] or 'none'}")
+            return result.reply or "Sorry, I couldn't work that out.", result.trace()
+        except Exception as e:
+            print(f"[AGENT] failed ({e}); falling back to plain chat")
+    return call_llm(user_text, language=language, history=history), []
+
+
 # ==================== AUTHENTICATION ENDPOINTS ====================
 
 @app.post("/auth/verify")
@@ -849,6 +895,7 @@ async def chat(request: dict, session=Depends(require_session)):
     
     prompt = request.get("message", "")
     language = request.get("language", "en") if request.get("language") in L.LANGUAGES else "en"
+    steps = []
     if not prompt:
         return {"error": "No message provided", "response": None, "audio_path": None}
 
@@ -860,7 +907,7 @@ async def chat(request: dict, session=Depends(require_session)):
         reply = handle_all_commands(commands, prompt)
     else:
         # Step 2: No commands found — use LLM
-        reply = call_llm(prompt, language=language, history=conversation_history[-MAX_HISTORY:])
+        reply, steps = answer(prompt, language)
         remember_turn(prompt, reply)
 
     # Generate audio if TTS is available (command replies are English)
@@ -868,7 +915,8 @@ async def chat(request: dict, session=Depends(require_session)):
     if TTS_AVAILABLE:
         audio_file, _ = synthesize_speech(reply, "en" if commands else language)
 
-    return {"response": reply, "audio_path": audio_file, "command_executed": bool(commands), "language": language}
+    return {"response": reply, "audio_path": audio_file, "command_executed": bool(commands), "language": language,
+            "agent_steps": [] if commands else steps}
 
 
 def _save_upload(content):
@@ -983,13 +1031,14 @@ async def voice_chat(file: UploadFile = File(...), language: str = Form("auto"),
         # Step 2: Check for ALL commands (FAST pattern matching, no LLM)
         commands = extract_all_commands(user_text)
 
+        steps = []
         if commands:
             print(f"[INFO] {len(commands)} command(s) detected in: {user_text}")
             reply = handle_all_commands(commands, user_text)
         else:
             # Normal conversation with LLM
-            print("[INFO] Processing with LLM...")
-            reply = call_llm(user_text, language=language, history=conversation_history[-MAX_HISTORY:])
+            print("[INFO] Processing with LLM agent...")
+            reply, steps = answer(user_text, language)
             print(f"[INFO] LLM response: {reply[:100]}...")
             remember_turn(user_text, reply)
         
@@ -1018,6 +1067,7 @@ async def voice_chat(file: UploadFile = File(...), language: str = Form("auto"),
             "audio_path": audio_file,
             "tts_error": tts_error,
             "timings": timings,
+            "agent_steps": steps,
             "language": language,
             "language_name": L.LANGUAGES[language][1] if language in L.LANGUAGES else language,
         }
@@ -1067,6 +1117,13 @@ def clear_memory(session=Depends(require_session)):
     return {"message": "Memory cleared", "count": 0}
 
 
+@app.get("/reminders/due")
+def reminders_due(session=Depends(require_session)):
+    """Reminders whose time has come (each is returned once). The desktop app checks this
+    every few seconds and announces them."""
+    return {"due": reminders.pop_due()}
+
+
 @app.get("/status")
 def status():
     """
@@ -1082,7 +1139,38 @@ def status():
         "stt_model": WHISPER_MODEL if STT_AVAILABLE else None,
         "languages": L.language_list(),
         "auto_languages": auto_languages(),
+        "agent_enabled": AGENT_ENABLED,
+        "llm_model": OLLAMA_MODEL,
     }
+
+# Preload LLM model into RAM so first request is fast
+def warm_up():
+    """Load the models a question needs so the first question is as fast as the rest.
+    Called at startup by server.py and by juno_desktop.py."""
+    print(f"[INFO] Warming up {OLLAMA_MODEL} and the speech models...")
+    # same options as real questions -> Ollama never has to reload the model later;
+    # this also caches the system prompt so later questions start faster
+    try:
+        juno_agent.run("Hello")             # also caches the agent's system prompt + tool list
+        print(f"[OK] {OLLAMA_MODEL} loaded and ready")
+    except Exception as e:
+        print(f"[WARNING] LLM warm-up failed: {e}")
+    # Warm up what an English question needs, so the first question is as fast as
+    # the rest. The big Malayalam model (~800 MB RAM) and the second detector load
+    # only when first needed - this PC is short of free memory.
+    try:
+        if PIPER_LIB and TTS_AVAILABLE:
+            with _tts_lock:
+                _load_voice(PIPER_VOICE)
+        if STT_AVAILABLE:
+            warm = np.zeros(16000, dtype=np.float32)
+            if len(auto_languages()) > 1:
+                language_detector().detect_language(warm)
+            list(stt_model.transcribe(warm, language="en", beam_size=1, vad_filter=False)[0])
+        print("[OK] Warm-up finished - JUNO is ready")
+    except Exception as e:
+        print(f"[WARNING] Model preload failed: {e}")
+
 
 if __name__ == "__main__":
     import uvicorn
@@ -1112,32 +1200,6 @@ if __name__ == "__main__":
         print("\n [WARNING] JUNO_REQUIRE_AUTH=0 - running WITHOUT login")
     print("\n" + "="*60 + "\n")
 
-    # Preload LLM model into RAM so first request is fast
-    def _preload_llm():
-        print(f"[INFO] Warming up {OLLAMA_MODEL} and the speech models...")
-        # same options as real questions -> Ollama never has to reload the model later;
-        # this also caches the system prompt so later questions start faster
-        reply = call_llm("Hello")
-        if reply.startswith(("[WARNING]", "LLM Error")):
-            print(f"[WARNING] LLM warm-up failed: {reply}")
-        else:
-            print(f"[OK] {OLLAMA_MODEL} loaded and ready")
-        # Warm up what an English question needs, so the first question is as fast as
-        # the rest. The big Malayalam model (~800 MB RAM) and the second detector load
-        # only when first needed - this PC is short of free memory.
-        try:
-            if PIPER_LIB and TTS_AVAILABLE:
-                with _tts_lock:
-                    _load_voice(PIPER_VOICE)
-            if STT_AVAILABLE:
-                warm = np.zeros(16000, dtype=np.float32)
-                if len(auto_languages()) > 1:
-                    language_detector().detect_language(warm)
-                list(stt_model.transcribe(warm, language="en", beam_size=1, vad_filter=False)[0])
-            print("[OK] Warm-up finished - JUNO is ready")
-        except Exception as e:
-            print(f"[WARNING] Model preload failed: {e}")
-
-    threading.Thread(target=_preload_llm, daemon=True).start()
+    threading.Thread(target=warm_up, daemon=True).start()
 
     uvicorn.run(app, host="127.0.0.1", port=int(os.getenv("JUNO_PORT", "8000")))
